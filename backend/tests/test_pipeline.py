@@ -315,7 +315,7 @@ def test_invalid_stream_preserves_snapshot(monkeypatch):
         ).status_code
         == 200
     )
-    with patch("service.pdf", side_effect=RuntimeError("no PDF")):
+    with patch("app.services.service.pdf", side_effect=RuntimeError("no PDF")):
         events = a.post(
             "/api/import?revision=1&confirm=true&stream=true", files=sample("dirty")
         ).text.splitlines()
@@ -410,7 +410,7 @@ def test_write_races_and_chat(monkeypatch):
 def test_same_question_shares_only_inflight_work():
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
-    import writes
+    import app.core.writes as writes
 
     waiting = Event()
     release = Event()

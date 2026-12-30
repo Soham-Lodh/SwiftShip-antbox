@@ -26,5 +26,5 @@ jobs:
         with:
           node-version: '24'
       - run: pip install -r backend/requirements.lock
-      - run: cd backend && alembic upgrade head && python -m pytest -q
+      - run: cd backend && python -m alembic upgrade head && python scripts/independent_audit.py && python -m pytest -q
       - run: cd frontend && npm ci && npm run lint && npm test && npm run build

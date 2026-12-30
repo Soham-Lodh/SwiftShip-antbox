@@ -7,7 +7,7 @@ down_revision = None
 
 def upgrade():
     for stmt in (
-        (Path(__file__).resolve().parents[3] / "app" / "db" / "sql" / "schema.sql").read_text().split(";")
+        (Path(__file__).resolve().parents[4] / "app" / "db" / "sql" / "schema.sql").read_text().split(";")
     ):
         if stmt.strip():
             op.execute(stmt)

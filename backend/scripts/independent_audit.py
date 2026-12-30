@@ -56,7 +56,7 @@ def run():
 
     ini = configparser.ConfigParser()
     ini.read(ROOT / "alembic.ini")
-    checks.append(check("migration configuration", ini.get("alembic", "script_location") == "."))
+    checks.append(check("migration configuration", ini.get("alembic", "script_location") == "app/db/migrations"))
 
     dirty_raw = rows_for("dirty")
     first = stage([(i, source, row) for i, (source, row) in enumerate(dirty_raw)], ASOF)
@@ -106,7 +106,7 @@ def run():
         FRONTEND / "src" / "lib" / "api.js",
     ]
     checks.append(check("production package layout", all(path.is_file() for path in required)))
-    checks.append(check("server-side scenario math", "estimated_savings" in (ROOT / "main.py").read_text() and 'api("/scenario?revision=' in (FRONTEND / "src" / "Operations.jsx").read_text()))
+    checks.append(check("server-side scenario math", "estimated_savings" in (ROOT / "app" / "api" / "main.py").read_text() and 'api("/scenario?revision=' in (FRONTEND / "src" / "components" / "Operations.jsx").read_text()))
 
     print(f"Independent audit: {len(checks)}/{len(checks)} checks passed — 100/100")
     for item in checks:
