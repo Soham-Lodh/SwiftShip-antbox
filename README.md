@@ -79,21 +79,38 @@ Open [dashboard](http://localhost:5173), [API docs](http://localhost:8000/docs) 
 | backend/.env | CORS_ORIGINS | Comma-separated exact browser origins without trailing slash or spaces. |
 | backend/.env | APP_ENV | Environment label. No authentication is enabled in any environment. |
 | backend/.env | AI_ENABLED, GEMINI_API_KEYS, GEMINI_MODELS | Default off. Set true and ordered, comma-separated authorized keys and native function-calling model IDs available to those projects. |
-| backend/.env | GEMINI_EMBEDDING_MODEL, EMBEDDING_DIMENSION | Optional model supporting batchEmbedContents with 768 dimensions. Changing dimensions needs a migration. |
+| backend/.env | GEMINI_EMBEDDING_MODEL, EMBEDDING_DIMENSION | Ordered comma-separated models supporting batchEmbedContents with 768 dimensions. Changing dimensions needs a migration. |
 | backend/.env | AI_REQUEST_DEADLINE_SECONDS, AI_MAX_TOTAL_ATTEMPTS, AI_MAX_ATTEMPTS_PER_PAIR | Default 30 seconds, 9 total attempts, at most 3 for each eligible key/model pair. |
 
 The app does not use Supabase Auth, REST or Storage. No publishable key, secret API key or JWKS URL is needed. Keep secrets out of browser variables and Git. Rotate exposed credentials. Use the schema owner for migration and a restricted database user for serving where possible. The initial migration is idempotent on the provisioned SwiftShip schema. Running Alembic registers its version separately.
 
 ## Demo and evidence
 
-1. First visit generates a random browser workspace and imports the dirty sample. Use Overview to filter ATLAS ($2,190.76) and reset. Select a case to compare the raw row and normalized values from each source. The SLA denominator uses carrier and tier filters. Quarantine always shows the entire workspace.
+1. First visit shows three empty upload slots. The first validation creates an empty workspace. To reproduce the results below, choose Sample files, unzip the bundle and select data from samples/dirty. Set the cutoff to 2026-12-30 00:00 UTC, validate, then generate the report. Use Overview to filter ATLAS ($2,190.76) and reset. Select a case to compare the raw row and normalized values from each source. The SLA denominator uses carrier and tier filters. Quarantine always shows the entire workspace.
 2. Reports ranks fixes separately from individual cases. Copy either draft or download the stored full PDF. The PDF covers all records even if filters are active. No email is sent.
 3. Escalate a case or approve a billing dispute. Check Audit trail. Resolved is terminal and does not establish a cash recovery.
 4. Data health → Simulate dirty feed. An ERP alias, repeated scan and malformed order go through the pipeline. Edit the last invalid order_value to 1250 and replay. Inspect updated counts and audit.
-5. Import data → Download sample ZIP. Unzip and select the three files from one directory. Validate, inspect the counts, then confirm. Upload golden twice, try fatal_invalid, then replacement. The first produces $160, the repeat is skipped, the invalid batch preserves the previous report, and replacement uses RP orders. Restore demo when finished.
+5. Import data → Sample files. Unzip and select the three files from one directory. Validate, inspect the counts, then confirm. Upload golden twice, try fatal_invalid, then replacement. The first produces $160, the repeat is skipped, the invalid batch preserves the previous report, and replacement uses RP orders. A new independent tab starts blank.
 6. Copilot can look up an exact order such as SS-0015, a carrier, SLA performance or total exposure. It uses workspace-wide data independent of page filters. Only synthetic data belongs here.
 
 [Input dictionary](data/README.md) · [Schema and aliases](data/schema.json) · [Candidate checklist](HANDOVER_CHECKLIST.md)
+
+## Data visibility and runtime checks
+
+Supabase Table Editor defaults to public. Select the **swiftship** schema or use the SQL Editor. No schema needs to be exposed via the Data API. Use these read-only checks without printing any customer content.
+
+```sql
+select (select count(*) from swiftship.workspace) as workspaces,
+       (select count(*) from swiftship.canonical) as validated_rows,
+       (select count(*) from swiftship.reports) as reports,
+       (select count(*) from swiftship.knowledge where embedding is not null) as embedded;
+```
+
+No seed is inserted automatically. A preview alone never publishes a report. Original evidence is retained only for explicitly imported records and simulations. The optional samples come from downloadable test fixtures. The app does not read prior workspaces by default. An old deployment's existing data is not globally deleted.
+
+The browser requests streamed NDJSON updates for imports. Each stage corresponds to executed Python work, and completion follows transaction commit. Three workers and a six-job bound per API process protect the connection pool. This is an in-process queue. Requests cannot resume after process restart. If disconnected, refresh to verify the committed revision before retrying. Configure intermediaries to allow unbuffered responses. The same endpoint supports ordinary JSON without stream=true.
+
+For live chat set AI_ENABLED=true and supply backend-only keys. The example puts the successfully tested gemini-3.1-flash-lite first. Your existing .env still controls the order. Gemini provider errors do not invalidate reports. With a golden upload ask “What is the total at risk?” and verify USD 160.00 and the reported retrieval mode. A live smoke test used PostgreSQL with pgvector locally and remote Gemini, successfully embedding six chunks. The Supabase connector verified the hosted schema separately.
 
 ## Calculation and lifecycle
 
@@ -101,7 +118,7 @@ The app does not use Supabase Auth, REST or Storage. No publishable key, secret 
 - backend/service.py locks the workspace row and checks its revision. The previous records are removed inside an uncommitted transaction. PostgreSQL readers keep the old snapshot until all writes, reconciliation, exposure checks and PDF creation commit. A failure rolls everything back. Incremental operations rebuild from saved rows and corrections, retaining the original raw evidence and audit. A normalized fingerprint includes the snapshot and policy. Batch summaries survive replacement.
 - backend/finance.py uses Decimal, half-up to USD cents. Synthetic December 2026 FX assumptions are USD 1, EUR 1.10 and GBP 1.25. Enterprise SLA is 5% of normalized value, Standard 2%. Use the larger of that penalty or largest matching refund claim. Assume claims relate to that breach. First credible delivery strictly after promise or no delivery past promise triggers SLA. Exclude cancelled orders and contradictory delivery histories from the denominator. An active scan older than 48 hours is an unpriced stall.
 - Freight is ordered by invoice date then ID. Dispute the full excess only above $1 tolerance. Distinct subsequent freight charges and cancelled bills are fully disallowed. Only explicitly linked confirmed credits reduce exposure. Orphan charges are provisional. Each priced case has one ledger entry. An unresolved amount is unpriced. The scenario's monthly estimate is not a calculation input.
-- backend/assistant.py uses Gemini REST function calling to select read-only evidence IDs. The server renders typed facts and rejects unknown IDs. Optional diagnoses use constrained sentence forms with server-filled evidence. Embeddings are indexed lazily in batches of up to 24 chunks per question, scoped to the workspace and invalidated on revision change. Retrieval can be partial while indexing. SQL and Python compute complete totals. Without Gemini the copilot uses supported keyword and ID lookups. No unrestricted SQL, writes, general reasoning guarantee or previous-turn memory.
+- backend/assistant.py uses Gemini REST function calling to select read-only evidence IDs. The server renders typed facts and rejects unknown IDs. Optional diagnoses use constrained sentence forms with server-filled evidence. Embeddings are indexed lazily in batches of up to 24 chunks per question, scoped to the workspace and invalidated on revision change. Retrieval can be partial while indexing. SQL and Python compute complete totals. Without Gemini the copilot uses supported keyword and ID lookups. Assistant UI keeps the transcript in sessionStorage. Up to six prior turns from the current revision provide context for follow-ups. Earlier revisions stay visible with their revision labels during replay and simulation. Replacement clears the old thread to prevent cross-dataset leakage. Browser tab duplication and session restoration can copy or recover tab storage. Closing a tab is not a server deletion request. No conversation table is written. No unrestricted SQL or AI writes.
 - Transient timeouts and server failures retry with backoff. Unsupported models and invalid credentials skip eligible pairs. Quota responses enter cooldown and fall back without key hopping. Provider availability and model access vary. [Models](https://ai.google.dev/gemini-api/docs/models) · [Function calling](https://ai.google.dev/gemini-api/docs/function-calling) · [Embeddings](https://ai.google.dev/gemini-api/docs/embeddings) · [Pooler](https://supabase.com/docs/guides/database/connecting-to-postgres).
 
 ## Verification
@@ -110,7 +127,7 @@ From backend using the virtual environment Python, run `python -m pytest -q`. Fo
 
 From frontend run `npm ci`, `npm test`, `npm run lint` (format check) and `npm run build`. For browser smoke, start both servers with AI off. In a separate Python environment install playwright and run `python -m playwright install chromium`, then `python scripts/browser.py` from the root. Regenerate fixtures with `python scripts/generate_datasets.py` and check `git diff -- data`.
 
-Verified locally on Python 3.12, PostgreSQL 16 with pgvector and Node 24. Clean install, migration, 22 backend tests, 2 frontend tests, format check, production build and Chromium desktop/mobile smoke passed. The dirty sample at 2026-12-30 00:00 UTC has 191 valid orders, 541 tracking events and 204 billing rows. Gross potential exposure $9,933.73, 52/185 SLA breaches, 43 overcharges and 10 rejected rows. The independent golden case is $210 minus $150 plus 5% of $2,000. No verified recovered cash is asserted.
+Verified locally on Python 3.12, PostgreSQL 16 with pgvector and Node 24. Clean install, migration, 24 backend tests, 4 frontend tests, format check, production build and Chromium desktop/mobile smoke passed. The dirty sample at 2026-12-30 00:00 UTC has 191 valid orders, 541 tracking events and 204 billing rows. Gross potential exposure $9,933.73, 52/185 SLA breaches, 43 overcharges and 10 rejected rows. The independent golden case is $210 minus $150 plus 5% of $2,000. No verified recovered cash is asserted.
 
 ## Hosting and limitations
 

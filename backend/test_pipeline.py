@@ -178,7 +178,27 @@ def test_api(monkeypatch):
             "/api/import?confirm=true&revision=" + str(rev), files=sample(name)
         )
 
+    assert view() == dict(revision=0, report=None)
+    assert a.post("/api/chat?revision=0", json={"question": "total"}).status_code == 422
+    assert a.post("/api/simulate?revision=0").status_code == 422
+    assert a.post("/api/import?revision=0", files=sample("dirty")).status_code == 200
+    assert view()["report"] is None
+    stages = [
+        json.loads(x)
+        for x in a.post(
+            "/api/import?revision=0&stream=true&confirm=true", files=sample("dirty")
+        ).text.splitlines()
+    ]
+    assert len(stages) == 8 and stages[-1]["result"]["revision"] == 1
     assert view()["report"]["total"] == "9933.73"
+    follow = a.post(
+        "/api/chat?revision=1",
+        json={
+            "question": "What about Atlas?",
+            "history": [{"question": "total at risk", "answer": "untrusted USD 200"}],
+        },
+    )
+    assert "2190.76" in follow.json()["answer"]
     assert upload("dirty").json()["revision"] == 1
     assert upload("fatal_invalid").status_code == 422 and view()["revision"] == 1
     assert a.get("/api/dashboard?carrier=ATLAS").json()["report"]["total"] == "2190.76"
@@ -198,10 +218,7 @@ def test_api(monkeypatch):
     assert a.post(path, json=row["payload"]).status_code == 409
     assert upload("golden", 3).status_code == 200
     assert view()["report"]["total"] == "160.00" and not view()["audit"]
-    assert (
-        a.get("/api/dashboard", headers={"X-Workspace": w2}).json()["report"]["total"]
-        == "9933.73"
-    )
+    assert a.get("/api/dashboard", headers={"X-Workspace": w2}).json()["report"] is None
     assert (
         "160.00"
         in a.post("/api/chat?revision=4", json={"question": "total"}).json()["answer"]
@@ -272,3 +289,36 @@ def test_diagnosis_guard(monkeypatch):
 
         call.side_effect = safe
         assert "USD 100.00" in ai.compose(None, 1, "case")["text"]
+
+
+def test_embedding_fallback_models_are_separate(monkeypatch):
+    import assistant as ai
+
+    monkeypatch.setenv("GEMINI_EMBEDDING_MODEL", " a, b, b ")
+    with patch.object(ai, "search_model", side_effect=[[], ["summary"]]) as calls:
+        assert ai.retrieve(None, 1, "risk", None) == ["summary"]
+        assert [x.args[-1] for x in calls.call_args_list] == ["a", "b"]
+
+
+def test_invalid_stream_preserves_snapshot(monkeypatch):
+    if os.environ.get("RUN_DB_TESTS") != "1":
+        pytest.skip("Use isolated PostgreSQL")
+    from main import app
+    from fastapi.testclient import TestClient
+
+    a = TestClient(app)
+    w = a.post("/api/workspaces").json()["workspace"]
+    a.headers.update({"X-Workspace": w})
+    assert (
+        a.post(
+            "/api/import?revision=0&confirm=true", files=sample("golden")
+        ).status_code
+        == 200
+    )
+    with patch("service.pdf", side_effect=RuntimeError("no PDF")):
+        events = a.post(
+            "/api/import?revision=1&confirm=true&stream=true", files=sample("dirty")
+        ).text.splitlines()
+    assert "error" in json.loads(events[-1])
+    data = a.get("/api/dashboard").json()
+    assert data["revision"] == 1 and data["report"]["total"] == "160.00"

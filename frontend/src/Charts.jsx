@@ -12,7 +12,7 @@ import {
   Cell,
 } from "recharts";
 import { usd } from "./api";
-const colors = ["#315ce7", "#14a394", "#f4a044", "#935cd5"];
+const colors = ["#fca311", "#e5e5e5", "#14213d", "#ffffff"];
 export function Charts({ r, filter }) {
   const points = (rows) => rows.map((x) => ({ ...x, plot: Number(x.value) }));
   return (
@@ -42,8 +42,17 @@ export function Charts({ r, filter }) {
                   axisLine={false}
                   tickLine={false}
                 />
-                <Tooltip formatter={(v) => [usd(v), "At risk"]} />
+                <Tooltip
+                  cursor={{ fill: "#14213d" }}
+                  contentStyle={{
+                    background: "#000000",
+                    borderColor: "#14213d",
+                  }}
+                  itemStyle={{ color: "#ffffff" }}
+                  formatter={(v) => [usd(v), "At risk"]}
+                />
                 <Bar
+                  isAnimationActive={false}
                   dataKey="plot"
                   fill={colors[0]}
                   barSize={19}
@@ -77,6 +86,8 @@ export function Charts({ r, filter }) {
           <ResponsiveContainer>
             <PieChart>
               <Pie
+                isAnimationActive={false}
+                stroke="#000000"
                 data={points(r.types)}
                 dataKey="plot"
                 innerRadius={59}
@@ -89,7 +100,12 @@ export function Charts({ r, filter }) {
                   <Cell key={x.name} fill={colors[i]} />
                 ))}
               </Pie>
-              <Tooltip formatter={usd} />
+              <Tooltip
+                cursor={{ fill: "#14213d" }}
+                contentStyle={{ background: "#000000", borderColor: "#14213d" }}
+                itemStyle={{ color: "#ffffff" }}
+                formatter={usd}
+              />
             </PieChart>
           </ResponsiveContainer>
           <div className="absolute top-1/2 left-1/2 -translate-1/2 text-center pointer-events-none">

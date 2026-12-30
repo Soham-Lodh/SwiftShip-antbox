@@ -13,8 +13,10 @@
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "@assistant-ui/react": "0.16.1",
     "@tailwindcss/vite": "4.3.5",
     "lucide-react": "1.97.0",
+    "motion": "15.0.3",
     "prettier": "3.10.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
