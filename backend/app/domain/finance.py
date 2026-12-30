@@ -207,6 +207,7 @@ def reconcile(records, at, conflicts):
             elif b["transaction_type"] == "CustomerRefundClaim":
                 claims.append(b)
         amounts = {b["invoice_id"]: D(b["usd"]) for b in freight}
+        invoice_dates = {b["invoice_id"]: b["invoice_date"] for b in freight}
         for b in bills:
             if (
                 match(b)
@@ -217,6 +218,7 @@ def reconcile(records, at, conflicts):
                 if (
                     b.get("payment_status") == "Credited"
                     and k in amounts
+                    and b["invoice_date"] >= invoice_dates[k]
                     and credits[k] + D(b["usd"]) <= amounts[k]
                 ):
                     credits[k] += D(b["usd"])
