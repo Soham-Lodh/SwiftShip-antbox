@@ -92,3 +92,56 @@ def test_link_after_arrival():
     )
     c.headers["X-Workspace"] = c.post("/api/workspaces").json()["workspace"]
     assert c.get("/api/history?revision=0").json() == []
+
+
+def test_unpaid_overcharge_ranking_uses_exposure():
+    from app.services.analytics_tools import Plan, run
+
+    def case(id, invoice, impact):
+        return dict(
+            id=id, order=id, invoice=id, type="Billing overcharge",
+            payment="Unpaid", invoice_usd=invoice, impact=impact, state="Open",
+        )
+
+    rows = [
+        case("A", "1000.00", "5.00"),
+        case("B", "250.00", "50.00"),
+        case("C", "5000.00", "0.00"),
+    ]
+    data = dict(revision=1, cases=rows, report={"carrier_metrics": []})
+    answer = run(Plan(tool="largest_unpaid"), data, [])
+    assert [x["id"] for x in answer["cases"]] == ["B", "A"]
+
+
+def test_next_action_excludes_resolved_exposure():
+    from app.services.insights import explain
+
+    rows = [
+        dict(order="closed", type="Billing overcharge", impact="1000.00",
+             state="Resolved", action="Review invoices", reason="Old charge"),
+        dict(order="open", type="SLA breach", impact="50.00",
+             state="Open", action="Investigate delivery", reason="Late shipment"),
+    ]
+    report = dict(fixes=[dict(action="Review invoices", value="1000.00")])
+    response = explain("What should I do next?", [], report, rows,
+                       "All carriers / all tiers", 1, None)
+    assert "Investigate delivery" in response["answer"]
+    assert "Review invoices" not in response["answer"]
+    assert "1,000.00" not in response["answer"]
+
+
+def test_credit_cannot_predate_related_invoice():
+    from tests.test_pipeline import fixture, calc
+
+    rows = fixture()
+    original = next(x for source, x in rows if source == "billing")
+    credit = dict(original, invoice_id="EARLY-CREDIT", usd="30.00",
+                  amount="30", transaction_type="CarrierCredit",
+                  payment_status="Credited",
+                  related_invoice_id=original["invoice_id"],
+                  invoice_date="2026-12-02T00:00:00+00:00")
+    rows.append(("billing", credit))
+    report, cases = calc(rows)
+    assert report["billing"] == "60.00"
+    assert any(x["invoice"] == "EARLY-CREDIT" and
+               x["reason"] == "Credit requires verified linkage" for x in cases)
