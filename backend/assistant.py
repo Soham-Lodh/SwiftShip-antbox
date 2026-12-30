@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import httpx
 from db import engine, scope, sql
 from service import current, dashboard
+from insights import explain, wants_action
 from finance import BILL, SLA, STALL, CONFLICT
 
 
@@ -210,6 +211,18 @@ def select(provider, q, facts):
 
 
 def answer(w, rev, q, history=None):
+    if re.fullmatch(
+        r"(?:hi|hello|hey|who are you|what are you|what can you do|help|introduce yourself)[.!? ]*",
+        q.strip(),
+        re.I,
+    ):
+        return dict(
+            answer="I’m SwiftShip’s operations assistant. I can summarize your report, trace an order across tracking and billing, explain unmatched records, or recommend what to check next. I don’t send emails or approve payments.",
+            revision=rev,
+            mode="SwiftShip",
+            cases=[],
+            source="Guide",
+        )
     if not rev:
         raise ValueError("Import records before asking a question")
     history = history or []
@@ -223,6 +236,7 @@ def answer(w, rev, q, history=None):
         )
     )
 
+    follow = follow or wants_action(q)
     query = q.lower()
     with scoped(w, rev) as c:
         carriers = [
@@ -305,6 +319,9 @@ def answer(w, rev, q, history=None):
     r = data["report"]
     cases = data["cases"]
     prefix = f"{carrier or 'All carriers'} / {tier or 'all tiers'}"
+    direct = explain(q, history, r, cases, prefix, rev, order)
+    if direct:
+        return direct
     facts = {
         "summary": f"USD {r['total']} at risk. {r['unpriced']} unpriced exceptions.",
         "sla": f"{r['breaches']} of {r['eligible']} eligible orders breached SLA ({r['rate']+'%' if r['rate'] else 'N/A'}).",

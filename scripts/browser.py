@@ -55,26 +55,59 @@ with sync_playwright() as p:
     with page.expect_download() as download:
         click("Full PDF")
     assert download.value.path().read_bytes().startswith(b"%PDF")
-    click("Copilot")
-    click("Total at risk")
-    see("USD 9933.73")
+    click("Open SwiftShip assistant")
+
+    def delayed(route):
+        response = route.fetch()
+        page.wait_for_timeout(800)
+        route.fulfill(response=response)
+
+    page.route("**/api/chat?*", delayed, times=1)
+    page.get_by_label("Question").fill("Total at risk")
+    click("Send")
     click("Overview")
-    click("Copilot")
+    click("Minimize assistant")
+    click("Open SwiftShip assistant")
+    see("USD 9933.73")
+    click("Reports")
+    click("Minimize assistant")
+    click("Open SwiftShip assistant")
     see("USD 9933.73")
     page.reload()
-    click("Copilot")
+    click("Open SwiftShip assistant")
     see("USD 9933.73")
     page.get_by_label("Question").fill("What about Atlas?")
     click("Send")
     see("2190.76")
+    page.wait_for_timeout(500)
+    replies = page.locator(".bubble.assistant")
+    assert replies.count() == 2
+    assert (
+        replies.first.bounding_box()["y"]
+        > page.locator(".threadTitle").bounding_box()["y"] + 40
+    )
+    assert replies.last.bounding_box()["y"] > replies.first.bounding_box()["y"]
     if os.getenv("SAVE_SCREENSHOTS"):
         page.screenshot(path="chat.png")
+    for question, expected in [
+        ("What is the final analysis", "Total identified exposure"),
+        ("What the orphan records say", "6 records have no matching"),
+        ("what to do now", "Check the unmatched bills"),
+        ("who are you", "SwiftShip’s operations assistant"),
+    ]:
+        page.get_by_label("Question").fill(question)
+        click("Send")
+        see(expected)
+    assert page.locator(".footnotes details").count() >= 4
+    click("Minimize assistant")
     fresh = page.context.new_page()
     fresh.goto(page.url)
     fresh.get_by_text("Import your data", exact=False).first.wait_for()
     assert fresh.evaluate("!sessionStorage.swift && !sessionStorage.thread")
     fresh.set_viewport_size({"width": 390, "height": 844})
     assert fresh.evaluate("document.body.scrollWidth<=innerWidth")
+    if os.getenv("SAVE_SCREENSHOTS"):
+        fresh.screenshot(path="mobile.png", full_page=True)
     fresh.close()
     click("Data health")
     click("Simulate dirty feed")
@@ -84,8 +117,9 @@ with sync_playwright() as p:
     box.fill(box.input_value().replace("invalid", "1250"))
     click("Validate & replay")
     see("Replay complete")
-    click("Copilot")
+    click("Open SwiftShip assistant")
     see("2190.76")
+    click("Minimize assistant")
     click("Import data")
     for s in ["erp", "tracking", "billing"]:
         page.get_by_label(s, exact=True).set_input_files(
@@ -102,6 +136,10 @@ with sync_playwright() as p:
     page.set_viewport_size({"width": 390, "height": 844})
     page.wait_for_timeout(600)
     assert page.evaluate("document.body.scrollWidth<=innerWidth")
+    click("Open SwiftShip assistant")
+    click("What is the final analysis?")
+    see("USD 160.00")
+    click("Hide conversation")
     assert not errors, errors
     print("Browser smoke passed")
     b.close()

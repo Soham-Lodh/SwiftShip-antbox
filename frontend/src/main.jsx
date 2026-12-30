@@ -6,7 +6,7 @@ import {
   Database,
   FileChartColumn,
   History,
-  Sparkles,
+  MessageCircle,
   Upload,
   BookOpen,
   Download,
@@ -30,7 +30,7 @@ const nav = {
   "Data health": Database,
   "Import data": Upload,
   Reports: FileChartColumn,
-  Copilot: Sparkles,
+
   "Audit trail": History,
   Guide: BookOpen,
 };
@@ -45,6 +45,15 @@ function App() {
     [message, M] = state(""),
     [selected, S] = state(),
     [guide, G] = state(false);
+  const [panel, setPanel] = state(false),
+    [started, startChat] = state(false);
+  const launcher = useRef(null);
+  function toggleChat(value) {
+    if (value) startChat(true);
+    setPanel(value);
+    if (!value) launcher.current?.focus();
+  }
+  const submitting = useRef(false);
   const seq = useRef(0),
     ctrl = useRef();
   async function run(label, task) {
@@ -106,29 +115,41 @@ function App() {
       sessionStorage.swift = (await api("/workspaces", {}, signal)).workspace;
     return api(path, body, signal, B);
   }
-  function change(path, body = {}, reset = false) {
-    return run("Processing records", async (signal) => {
-      const res = await (path.startsWith("/import") ? send : api)(
-        path + (path.includes("?") ? "&" : "?") + rev,
-        body,
-        signal,
-      );
-      S(null);
-      if (reset) {
-        go("Overview");
-        window.scrollTo(0, 0);
-      }
-      await load(reset ? empty : filters, res.message);
-    });
+  async function change(path, body = {}, reset = false) {
+    if (submitting.current) return;
+    submitting.current = true;
+    try {
+      await run("Processing records", async (signal) => {
+        const res = await (path.startsWith("/import") ? send : api)(
+          path + (path.includes("?") ? "&" : "?") + rev,
+          body,
+          signal,
+        );
+        S(null);
+        if (reset) {
+          go("Overview");
+          window.scrollTo(0, 0);
+        }
+        await load(reset ? empty : filters, res.message);
+      });
+    } finally {
+      submitting.current = false;
+    }
   }
   function open(x) {
+    if (submitting.current) return;
     run("Loading evidence", async (signal, current) => {
       const rows = await api(
         "/evidence?order=" + encodeURIComponent(x.order) + "&" + rev,
         undefined,
         signal,
       );
-      if (current()) S({ ...x, rows });
+      if (current())
+        S({
+          ...x,
+          state: d.cases.find((c) => c.id === x.id)?.state || x.state || "Open",
+          rows,
+        });
     });
   }
   function filter(k, v) {
@@ -170,7 +191,9 @@ function App() {
     </div>
   ) : null;
   return (
-    <div className="shell">
+    <div
+      className={"shell " + (r ? "has-report " : "") + (panel ? "docked" : "")}
+    >
       <div className="mast">
         <div className="wrap row">
           <div className="brand">
@@ -440,17 +463,6 @@ function App() {
                     </a>
                   </section>
                 )}
-                <div hidden={page !== "Copilot"}>
-                  <React.Suspense fallback={<Skeleton />}>
-                    {(page === "Copilot" || sessionStorage.thread) && (
-                      <Chat
-                        key={rev}
-                        dataset={d.dataset}
-                        {...{ rev, go, open }}
-                      />
-                    )}
-                  </React.Suspense>
-                </div>
               </fieldset>
             )}
             {selected && (
@@ -466,6 +478,42 @@ function App() {
           </>
         )}{" "}
       </main>
+      <button
+        ref={launcher}
+        className="launcher"
+        aria-label={panel ? "Minimize assistant" : "Open SwiftShip assistant"}
+        aria-expanded={panel}
+        aria-controls="assistant"
+        onClick={() => toggleChat(!panel)}
+      >
+        {panel ? <X /> : <MessageCircle />}
+        <span>SwiftShip assistant</span>
+      </button>
+      {started && (
+        <aside
+          className="assistant"
+          id="assistant"
+          aria-label="SwiftShip assistant"
+          hidden={!panel}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") toggleChat(false);
+          }}
+        >
+          <React.Suspense fallback={<Skeleton />}>
+            <Chat
+              key={d?.dataset ?? "empty"}
+              dataset={d?.dataset}
+              {...{ rev, open, panel }}
+              close={() => toggleChat(false)}
+              go={(key) => {
+                toggleChat(false);
+                go(key);
+                window.scrollTo(0, 0);
+              }}
+            />
+          </React.Suspense>
+        </aside>
+      )}
     </div>
   );
 }
@@ -705,7 +753,13 @@ function Detail({ x, close, change, notice, busy }) {
             .map(([action, l]) => (
               <button
                 key={action}
-                onClick={() => change("/actions/" + x.id, { action, note })}
+                onClick={() =>
+                  change("/actions/" + x.id, {
+                    action,
+                    note,
+                    expected: x.state,
+                  })
+                }
               >
                 {l}
               </button>

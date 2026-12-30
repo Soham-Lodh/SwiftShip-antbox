@@ -23,7 +23,10 @@ from pydantic import BaseModel, Field
 from uuid import uuid4, UUID
 import os, io, zipfile, time, json
 from collections import deque, defaultdict
-import assistant
+import assistant, hashlib
+from writes import once, remember, shared_read
+
+KEY = Header(None, alias="Idempotency-Key")
 
 app = FastAPI(title="SwiftShip")
 app.add_middleware(
@@ -32,7 +35,7 @@ app.add_middleware(
         "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
     ).split(","),
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "X-Workspace"],
+    allow_headers=["Content-Type", "X-Workspace", "Idempotency-Key"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=4096, compresslevel=4)
 workers = ThreadPoolExecutor(max_workers=3)
@@ -135,14 +138,22 @@ def template(source: str, ext: str):
 
 
 @app.post("/api/workspaces")
-def create(c=DB):
+def create(c=DB, key: UUID | None = KEY):
     w = uuid4()
     sql(c, "select pg_advisory_xact_lock(14574023)")
     sql(c, "delete from workspace where touched<now()-interval '7 days'")
+    if key:
+        saved = sql(
+            c,
+            "select result from write_receipts where token=:k and fingerprint='create'",
+            k=key,
+        ).scalar()
+        if saved:
+            return saved
     if sql(c, "select count(*) from workspace").scalar() >= 250:
         raise HTTPException(429, "Demo capacity reached")
     sql(c, "insert into workspace(id) values(:w)", w=w)
-    return dict(workspace=w, revision=0)
+    return remember(c, w, key, "create", dict(workspace=str(w), revision=0))
 
 
 def stream_job(task):
@@ -190,6 +201,7 @@ def upload(
     as_of: str = Form(ASOF),
     confirm: bool = False,
     stream: bool = False,
+    key: UUID | None = KEY,
     w=W,
 ):
     files = {
@@ -201,15 +213,25 @@ def upload(
         try:
             with engine.begin() as c:
                 scope(c)
-                return publish(
-                    c,
-                    w,
-                    revision,
-                    files,
-                    stamp(as_of),
-                    preview=not confirm,
-                    progress=progress,
-                )
+
+                def save():
+                    return publish(
+                        c,
+                        w,
+                        revision,
+                        files,
+                        stamp(as_of),
+                        preview=not confirm,
+                        progress=progress,
+                    )
+
+                if not confirm:
+                    return save()
+                identity = [
+                    (s, name, hashlib.sha256(b).hexdigest())
+                    for s, (name, b) in files.items()
+                ]
+                return once(c, w, key, ["import", revision, as_of, identity], save)
         except ValueError:
             with engine.begin() as c:
                 scope(c)
@@ -250,22 +272,45 @@ def evidence(order: str, revision: int, w=W, c=DB):
 
 
 @app.post("/api/simulate")
-def simulate(revision: int, c=DB, w=W):
-    return publish(c, w, revision, simulate=True)
+def simulate(revision: int, c=DB, w=W, key: UUID | None = KEY):
+    return once(
+        c,
+        w,
+        key,
+        ["simulate", revision],
+        lambda: publish(c, w, revision, simulate=True),
+    )
 
 
 @app.post("/api/replay/{n}")
-def replay(n: int, revision: int, payload: dict, c=DB, w=W):
-    return publish(c, w, revision, repair=(n, payload))
+def replay(n: int, revision: int, payload: dict, c=DB, w=W, key: UUID | None = KEY):
+    return once(
+        c,
+        w,
+        key,
+        ["replay", revision, n, payload],
+        lambda: publish(c, w, revision, repair=(n, payload)),
+    )
 
 
 class Action(BaseModel):
+    expected: str | None = None
     action: str
     note: str = Field(max_length=500)
 
 
 @app.post("/api/actions/{entity}")
-def action(entity: str, revision: int, item: Action, c=DB, w=W):
+def action(entity: str, revision: int, item: Action, c=DB, w=W, key: UUID | None = KEY):
+    return once(
+        c,
+        w,
+        key,
+        ["action", revision, entity, item.model_dump()],
+        lambda: transition(c, w, revision, entity, item),
+    )
+
+
+def transition(c, w, revision, entity, item):
     current(c, w, revision, True)
     x = sql(c, "select payload from cases where w=:w and id=:i", w=w, i=entity).scalar()
     require(x, "Case unavailable")
@@ -278,6 +323,10 @@ def action(entity: str, revision: int, item: Action, c=DB, w=W):
         ).scalar()
         or "Open"
     )
+    if item.expected is not None and item.expected != prior:
+        raise HTTPException(
+            409, "Case changed in another request. Refresh before acting."
+        )
     require(
         prior != "Resolved"
         and prior != item.action
@@ -304,11 +353,17 @@ class Question(BaseModel):
 
 @app.post("/api/chat")
 def chat(item: Question, revision: int, w=W):
-    return assistant.answer(
-        w, revision, item.question, [x.model_dump() for x in item.history]
+    return shared_read(
+        ["chat", str(w), revision, item.model_dump()],
+        lambda: assistant.answer(
+            w, revision, item.question, [x.model_dump() for x in item.history]
+        ),
     )
 
 
 @app.post("/api/diagnosis/{case_id}")
 def diagnosis(case_id: str, revision: int, w=W):
-    return assistant.compose(w, revision, case_id)
+    return shared_read(
+        ["diagnose", str(w), revision, case_id],
+        lambda: assistant.compose(w, revision, case_id),
+    )

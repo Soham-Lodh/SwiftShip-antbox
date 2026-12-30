@@ -10,12 +10,26 @@ export async function api(path, body, signal, progress) {
     body = JSON.stringify(body);
   }
   if (progress) path += "&stream=true";
-  const r = await fetch(base + path, {
-    method: post ? "POST" : "GET",
-    headers,
-    body,
-    signal,
-  });
+  const write =
+    post &&
+    !path.startsWith("/chat") &&
+    !path.startsWith("/diagnosis") &&
+    (!path.startsWith("/import") || path.includes("confirm=true"));
+  if (write) headers["Idempotency-Key"] = crypto.randomUUID();
+  const request = () =>
+    fetch(base + path, {
+      method: post ? "POST" : "GET",
+      headers,
+      body,
+      signal,
+    });
+  let r;
+  try {
+    r = await request();
+  } catch (e) {
+    if (!write || signal?.aborted) throw e;
+    r = await request();
+  }
   if (!r.ok) {
     if (r.status === 404 && path.startsWith("/dashboard")) {
       delete sessionStorage.swift;
