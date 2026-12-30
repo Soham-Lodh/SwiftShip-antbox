@@ -109,8 +109,14 @@ def run(p, data, carriers):
             refs = [x for x in rows if x.get("duplicate") and D(x["credit"]) > 0]
         else:
             refs = sorted(
-                [x for x in rows if x["type"] == BILL and x.get("payment") == "Unpaid"],
-                key=lambda x: -D(x.get("invoice_usd") or x["impact"]),
+                [
+                    x
+                    for x in rows
+                    if x["type"] == BILL
+                    and x.get("payment") == "Unpaid"
+                    and D(x["impact"] or 0) > 0
+                ],
+                key=lambda x: (-D(x["impact"]), x["id"]),
             )
         refs = refs[: p.limit]
         text = "\n".join(

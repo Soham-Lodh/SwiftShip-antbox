@@ -156,7 +156,18 @@ def explain(question, history, report, cases, scope, revision, order):
             return result(
                 "No exceptions are open for review in this scope. Check Data health for rejected rows."
             )
-        ranked = report["fixes"]
+        # The report shows all identified exposure, including resolved cases.
+        # Next-action guidance must instead rank the remaining open work.
+        grouped = {}
+        for case in cases:
+            amount = Decimal(case["impact"] or 0)
+            action = case["action"]
+            grouped[action] = grouped.get(action, Decimal(0)) + amount
+        ranked = [
+            {"action": action, "value": value}
+            for action, value in sorted(grouped.items(), key=lambda item: (-item[1], item[0]))
+            if value > 0
+        ][:3]
         lines = [
             f"{i}. {x['action']} — {money(x['value'])}."
             for i, x in enumerate(ranked, 1)
