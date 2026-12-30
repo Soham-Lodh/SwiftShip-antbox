@@ -20,7 +20,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { api } from "../lib/api";
-import { Mark } from "./Intake";
+import { Mark } from "./Brand";
 function restore(dataset) {
   try {
     const saved = JSON.parse(sessionStorage.thread || "null");
@@ -50,7 +50,9 @@ function Bubble({ turns, go, open, revision, close }) {
       </div>
       {turn && (
         <div className="footnotes">
-          {turn.revision === revision && revision > 0 ? (
+          {turn.revision === revision && turn.mode === "Guide" ? (
+            <small>{turn.source || "SwiftShip"}</small>
+          ) : turn.revision === revision && revision > 0 ? (
             <details>
               <summary>
                 <FileText size={14} />

@@ -26,7 +26,17 @@ jobs:
         with:
           node-version: '24'
       - run: pip install -r backend/requirements.lock
-      - run: cd backend && python -m alembic upgrade head && python scripts/independent_audit.py && python -m pytest -q
+      - run: cd backend && python -m alembic upgrade head && python ../scripts/independent_audit.py && python -m pytest -q
+      - name: Verify standalone backend with runtime dependencies only
+        run: |
+          mkdir -p "$RUNNER_TEMP/standalone"
+          cp -R backend/. "$RUNNER_TEMP/standalone/"
+          cd "$RUNNER_TEMP/standalone"
+          python -m venv .venv
+          .venv/bin/python -m pip install --only-binary=:all: -r requirements.txt
+          .venv/bin/python -m pip check
+          env -u DATABASE_URL RUN_DB_TESTS=0 VERCEL=1 .venv/bin/python -m scripts.check_bundle
+          VERCEL=1 .venv/bin/python -m scripts.check_bundle
       - run: cd frontend && npm ci && npm run lint && npm test && npm run build
   browser:
     needs: verify
@@ -73,3 +83,4 @@ jobs:
           cd ..
           python scripts/browser.py
           python scripts/cases_browser.py
+          python scripts/landing_browser.py

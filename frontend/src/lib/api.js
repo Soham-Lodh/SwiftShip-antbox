@@ -36,6 +36,10 @@ export async function api(path, body, signal, progress) {
       delete sessionStorage.swift;
       delete sessionStorage.thread;
     }
+    if (r.status === 413)
+      throw Error(
+        "The upload exceeds the server limit. Reduce the combined size of your files and try again.",
+      );
     const e = await r.json().catch(() => ({}));
     throw Error(
       typeof e.detail === "string"

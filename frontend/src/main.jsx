@@ -1,16 +1,15 @@
 import { Archive } from "./components/Operations";
 import { Recovery, Failures, Append } from "./pages/OperationsPage";
 import React, { useState as state, useEffect, useRef } from "react";
-import { createRoot } from "react-dom/client";
+import { Brand, Footer } from "./components/Brand";
+import { Verification } from "./components/Verification";
 import {
   LayoutDashboard,
   TriangleAlert,
   Database,
   FileChartColumn,
-  History,
   MessageCircle,
-  Upload,
-  BookOpen,
+  Plus,
   Download,
   ArrowRight,
   Wallet,
@@ -19,13 +18,13 @@ import {
   ShieldAlert,
   X,
 } from "lucide-react";
-import { api, usd, base } from "./lib/api";
-import { Import, Skeleton, Mark } from "./components/Intake";
+import { api, usd } from "./lib/api";
+import { Import, Skeleton } from "./components/Intake";
 const Charts = React.lazy(() =>
   import("./components/Charts").then((m) => ({ default: m.Charts })),
 );
 const Chat = React.lazy(() => import("./components/Chat"));
-import "./styles/style.css";
+
 import { Correspondence } from "./components/Correspondence";
 import { Detail } from "./components/Detail";
 import { DraftDialog } from "./components/Draft";
@@ -33,15 +32,12 @@ const nav = {
   Overview: LayoutDashboard,
   Exceptions: TriangleAlert,
   "Data health": Database,
-  "Import data": Upload,
-  Reports: FileChartColumn,
 
-  "Audit trail": History,
-  Guide: BookOpen,
+  Reports: FileChartColumn,
 };
 const sources = ["erp", "tracking", "billing"],
   empty = { carrier: "", tier: "", kind: "" };
-function App() {
+export default function App() {
   const [d, set] = state(),
     [page, go] = state("Overview"),
     [filters, F] = state(empty),
@@ -49,7 +45,26 @@ function App() {
     [error, E] = state(""),
     [message, M] = state(""),
     [selected, S] = state(),
-    [guide, G] = state(false);
+    [scan, updateScan] = state(null);
+  const [revealing, reveal] = state(false);
+  const finish = React.useCallback(() => {
+    updateScan(null);
+    if (
+      scan &&
+      !scan.preview &&
+      !matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      reveal(true);
+      setTimeout(() => reveal(false), 320);
+    }
+  }, [scan]);
+  function newReport() {
+    setPanel(false);
+    go("New report");
+    M("");
+    E("");
+    window.scrollTo(0, 0);
+  }
   const [panel, setPanel] = state(false),
     [started, startChat] = state(false);
   const [draft, showDraft] = state(null);
@@ -82,7 +97,9 @@ function App() {
     M("");
     try {
       await task(
-        controller.signal,
+        AbortSignal.any && AbortSignal.timeout
+          ? AbortSignal.any([controller.signal, AbortSignal.timeout(120000)])
+          : controller.signal,
         () => !controller.signal.aborted && n === seq.current,
       );
     } catch (e) {
@@ -92,7 +109,12 @@ function App() {
           go("Overview");
           S(null);
         }
-        E(e.message);
+        updateScan(null);
+        E(
+          e.name === "TimeoutError"
+            ? "Request timed out. Refresh to see whether the report was saved."
+            : e.message,
+        );
       }
     } finally {
       if (ctrl.current.get(label) === controller) ctrl.current.delete(label);
@@ -121,8 +143,10 @@ function App() {
             sessionStorage.removeItem("thread");
         }
         set(result);
+        if (result.report)
+          updateScan((old) => (old ? { ...old, event: "ready" } : null));
         F(f);
-        M(msg);
+        M(msg === "Import complete" ? "" : msg);
       }
     });
   }
@@ -131,10 +155,17 @@ function App() {
     load();
   }, []);
   const rev = "revision=" + d?.revision;
-  async function send(path, body, signal, stream = true) {
+  async function send(path, body, signal) {
+    const preview =
+      path.startsWith("/import") && !path.includes("confirm=true");
+    updateScan({ preview, event: "Reading source files" });
     if (!sessionStorage.swift)
       sessionStorage.swift = (await api("/workspaces", {}, signal)).workspace;
-    return api(path, body, signal, stream ? B : undefined);
+    const response = await api(path, body, signal, (event) =>
+      updateScan({ event, preview }),
+    );
+    if (preview) updateScan({ event: "ready", preview });
+    return response;
   }
   async function change(path, body = {}, reset = false) {
     if (submitting.current) return;
@@ -142,11 +173,7 @@ function App() {
     try {
       await run("Processing records", async (signal) => {
         const res = await (
-          path.startsWith("/import")
-            ? send
-            : path === "/sample"
-              ? (path, body, signal) => send(path, body, signal, false)
-              : api
+          path.startsWith("/import") || path === "/sample" ? send : api
         )(path + (path.includes("?") ? "&" : "?") + rev, body, signal);
         S(null);
         if (reset) {
@@ -180,6 +207,7 @@ function App() {
     load({ ...filters, [k]: v });
   }
   const r = d?.report;
+  const opening = revealing || (scan?.event === "ready" && !scan.preview);
   function download() {
     run("Preparing PDF", async () => {
       const url = URL.createObjectURL(await api("/report.pdf?" + rev));
@@ -213,7 +241,7 @@ function App() {
         Refresh
       </button>
     </div>
-  ) : busy ? (
+  ) : busy && busy !== "Reading report" && !scan ? (
     <div role="status" className="progress p-3">
       {busy}…{" "}
       {busy === "Consulting evidence" && (
@@ -229,45 +257,51 @@ function App() {
     <div
       className={"shell " + (r ? "has-report " : "") + (panel ? "docked" : "")}
     >
-      <div className="mast">
+      {scan && <Verification {...scan} finish={finish} />}
+      <header className="mast">
         <div className="wrap row">
-          <div className="brand">
-            <Mark />
-            SwiftShip
-          </div>
-          <span className="mastlabel hidden sm:block">Control Tower</span>
-          <button className="ml-auto row" onClick={() => G(true)}>
-            <BookOpen size={16} />
-            Import guide
-          </button>
+          <Brand />
+          {r ? (
+            <>
+              <nav aria-label="Workspace">
+                {Object.entries(nav).map(([key, Icon]) => (
+                  <button
+                    key={key}
+                    aria-current={page === key ? "page" : undefined}
+                    onClick={() => {
+                      go(key);
+                      M("");
+                      E("");
+                      window.scrollTo(0, 0);
+                    }}
+                  >
+                    <Icon size={16} />
+                    {key}
+                  </button>
+                ))}
+              </nav>
+              <button
+                className="primary ml-auto"
+                disabled={!!busy || page === "New report"}
+                onClick={newReport}
+              >
+                <Plus size={17} />
+                New report
+              </button>
+            </>
+          ) : (
+            <a className="ml-auto back" href="/">
+              Back to home <ArrowRight size={16} />
+            </a>
+          )}
         </div>
-      </div>
-      {guide && <Guide close={() => G(false)} />}
-      {r && (
-        <nav className="wrap">
-          {Object.entries(nav).map(([key, Icon]) => (
-            <button
-              key={key}
-              aria-current={page === key ? "page" : undefined}
-              onClick={() => {
-                go(key);
-                M("");
-                window.scrollTo(0, 0);
-              }}
-            >
-              <Icon size={16} />
-              {key}
-            </button>
-          ))}
-        </nav>
-      )}
+      </header>
       <main className="wrap space-y-5">
+        {opening && <Skeleton />}
         {d && !r && (
           <fieldset className="min-w-0" disabled={!!busy}>
             <Import {...{ change, run, rev, send, busy, notice }} />
-            <button onClick={() => change("/sample", {}, true)}>
-              Explore sample workspace
-            </button>
+
             <Failures busy={busy} />
           </fieldset>
         )}
@@ -277,7 +311,7 @@ function App() {
             <Skeleton />
           </>
         )}
-        {r && (
+        {r && !opening && (
           <>
             <header className="flex flex-wrap gap-3 items-center justify-between">
               <div>
@@ -300,10 +334,6 @@ function App() {
                   <button className="row" onClick={exportCsv}>
                     <Download size={16} />
                     Export CSV
-                  </button>
-                  <button className="primary" onClick={() => go("Import data")}>
-                    <Upload size={16} />
-                    Import data
                   </button>
                 </div>
               )}
@@ -471,7 +501,7 @@ function App() {
                     )}
                   </>
                 )}
-                {page === "Import data" && (
+                {page === "New report" && (
                   <>
                     <Import {...{ change, run, rev, send, busy }} replace />
                     <Failures busy={busy} />
@@ -479,63 +509,29 @@ function App() {
                 )}
                 {page === "Data health" && (
                   <>
+                    <section>
+                      <details>
+                        <summary>Workspace history</summary>
+                        <Archive revision={d.revision} />
+                        {d.audit.map((x) => (
+                          <p key={x.seq} className="py-3 border-b break-words">
+                            {x.prior} → <b>{x.action}</b> · {x.note}
+                            <small>
+                              {x.at} · {x.entity} · r{x.revision}
+                            </small>
+                          </p>
+                        ))}
+                        {d.batches.map((x, i) => (
+                          <p className="py-2" key={i}>
+                            {x.mode} · r{x.revision} · {x.created}
+                          </p>
+                        ))}
+                      </details>
+                    </section>
                     <Health d={d} change={change} />
                     <Append d={d} change={change} />
                     <Failures busy={busy} />
                   </>
-                )}
-                {page === "Audit trail" && (
-                  <section>
-                    <h2>Workspace history</h2>
-                    <Archive revision={d.revision} />
-                    {d.audit.map((x) => (
-                      <p key={x.seq} className="py-3 border-b break-words">
-                        {x.prior} → <b>{x.action}</b> · {x.note}
-                        <small>
-                          {x.at} · {x.entity} · r{x.revision}
-                        </small>
-                      </p>
-                    ))}
-                    {d.batches.map((x, i) => (
-                      <p className="py-2" key={i}>
-                        {x.mode} · r{x.revision} · {x.created}
-                      </p>
-                    ))}
-                  </section>
-                )}
-                {page === "Guide" && (
-                  <section className="space-y-4">
-                    <h2>Synthetic policy {r.policy?.version || "v1"}</h2>
-                    <p>
-                      One shipment per order. All times use UTC.{" "}
-                      {r.policy
-                        ? Object.entries(r.policy.fx)
-                            .map(([k, v]) => k + " " + v)
-                            .join(" · ")
-                        : "USD 1 · EUR 1.10 · GBP 1.25"}
-                      . Round each converted amount half up to cents.
-                    </p>
-                    <p>
-                      After the promise, use the larger of the refund claim and
-                      the tier penalty (
-                      {100 * (r.policy?.penalty.Enterprise ?? 0.05)}%
-                      Enterprise, {100 * (r.policy?.penalty.Standard ?? 0.02)}%
-                      Standard). Cancelled orders and uncertain delivery
-                      timelines are excluded. A gap over{" "}
-                      {r.policy?.stall_hours ?? 48} hours in active tracking
-                      triggers a separate unpriced alert.
-                    </p>
-                    <p>
-                      Dispute the full excess above a{" "}
-                      {usd(r.policy?.tolerance ?? 1)} tolerance. Duplicate and
-                      cancelled freight is disallowed in full after verified
-                      credits. Orphan bills are potential exposure pending
-                      verification. Resolution never means cash recovered.
-                    </p>
-                    <a className="link" href={base + "/samples"}>
-                      Download all test files
-                    </a>
-                  </section>
                 )}
               </fieldset>
             )}
@@ -553,6 +549,7 @@ function App() {
           </>
         )}{" "}
       </main>
+      <Footer />
       <button
         ref={launcher}
         className="launcher"
@@ -583,7 +580,7 @@ function App() {
               close={() => toggleChat(false)}
               go={(key) => {
                 toggleChat(false);
-                go(key);
+                go(nav[key] ? key : "Overview");
                 window.scrollTo(0, 0);
               }}
             />
@@ -885,41 +882,3 @@ function Health({ d, change }) {
     </>
   );
 }
-function Guide({ close }) {
-  const ref = useRef();
-  useEffect(() => {
-    ref.current.showModal();
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      onCancel={close}
-      className="m-auto max-w-lg p-7 space-y-5"
-    >
-      <button className="float-right" onClick={close} aria-label="Close">
-        <X size={18} />
-      </button>
-      <h2>Import guide</h2>
-      <p>
-        Use synthetic records only. Add the three exports from the same period,
-        in any combination of CSV and JSON. Match order IDs exactly across
-        sources.
-      </p>
-      <p>
-        Use ISO dates and USD, GBP or EUR. The UTC cutoff determines which
-        events count. Future scans are quarantined. For the sample bundle, use
-        December 30, 2026 at 00:00 UTC.
-      </p>
-      <p>
-        Review rejected rows before confirming. A replacement clears the old
-        dataset. This tab holds your workspace and chat access. Closing a tab
-        removes access. Server records are cleaned up on the next workspace
-        creation after seven days without a publish.
-      </p>
-      <a className="btn row" href={base + "/samples"}>
-        Download test files and dictionary <Download size={16} />
-      </a>
-    </dialog>
-  );
-}
-createRoot(document.getElementById("root")).render(<App />);

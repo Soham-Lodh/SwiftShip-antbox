@@ -1,131 +1,100 @@
-import React from "react";
-import {
-  ResponsiveContainer,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  CartesianGrid,
-  PieChart,
-  Pie,
-  Cell,
-} from "recharts";
+import React, { useState } from "react";
 import { usd } from "../lib/api";
-const colors = ["#F24D5C", "#99CFA4", "#07160A", "#99CFA4"];
+const colors = {
+  "Billing overcharge": "#f24d5c",
+  "SLA breach": "#99cfa4",
+  "Orphan or conflict": "#fff",
+  "Stalled shipment": "#99cfa477",
+};
 export function Charts({ r, filter }) {
-  const points = (rows) => rows.map((x) => ({ ...x, plot: Number(x.value) }));
+  const [focus, select] = useState("");
+  const max = Math.max(1, ...r.carriers.map((x) => Number(x.value)));
+  const total = Number(r.total);
+  const hovered = r.types.find((x) => x.name === focus);
+  let offset = 0;
   return (
-    <div className="grid xl:grid-cols-[1.3fr_1fr] gap-4">
+    <div className="risk-plots">
       <section>
         <h2>Exposure by carrier</h2>
-        <small>Select a bar to filter · USD</small>
-        <div className="h-60 mt-2">
-          {r.carriers.length ? (
-            <ResponsiveContainer>
-              <BarChart
-                layout="vertical"
-                data={points(r.carriers).slice(0, 6)}
-                margin={{ right: 15 }}
-              >
-                <CartesianGrid horizontal={false} strokeDasharray="3 5" />
-                <XAxis
-                  type="number"
-                  tick={{ fontSize: 11 }}
-                  tickFormatter={(v) => "$" + v}
-                />
-                <YAxis
-                  type="category"
-                  dataKey="name"
-                  width={93}
-                  tick={{ fontSize: 11 }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <Tooltip
-                  cursor={{ fill: "#07160A" }}
-                  contentStyle={{
-                    background: "#030804",
-                    borderColor: "#07160A",
-                  }}
-                  itemStyle={{ color: "#99CFA4" }}
-                  formatter={(v) => [usd(v), "At risk"]}
-                />
-                <Bar
-                  isAnimationActive={false}
-                  dataKey="plot"
-                  fill={colors[0]}
-                  barSize={19}
-                  radius={[0, 5, 5, 0]}
-                  cursor="pointer"
-                  onClick={(x) => filter("carrier", x.name)}
-                />
-              </BarChart>
-            </ResponsiveContainer>
-          ) : (
-            "No matching exceptions"
-          )}
-        </div>
-        <details>
-          <summary>All carriers</summary>
+        <small>Select a carrier to filter the report</small>
+        <div className="carrier-list">
+          {r.carriers.length === 0 && <p>No matching exceptions</p>}
           {r.carriers.map((x) => (
-            <button
-              key={x.name}
-              className="m-1"
-              onClick={() => filter("carrier", x.name)}
-            >
-              {x.name} · {usd(x.value)}
+            <button key={x.name} onClick={() => filter("carrier", x.name)}>
+              <span>{x.name}</span>
+              <b>{usd(x.value)}</b>
+              <i>
+                <span style={{ width: (100 * Number(x.value)) / max + "%" }} />
+              </i>
             </button>
           ))}
-        </details>
+        </div>
       </section>
       <section>
         <h2>Risk composition</h2>
-        <small>By exception type · select a segment</small>
-        <div className="relative h-44">
-          <ResponsiveContainer>
-            <PieChart>
-              <Pie
-                isAnimationActive={false}
-                stroke="#030804"
-                data={points(r.types)}
-                dataKey="plot"
-                innerRadius={59}
-                outerRadius={80}
-                paddingAngle={2}
-                cursor="pointer"
-                onClick={(x) => filter("kind", x.name)}
-              >
-                {r.types.map((x, i) => (
-                  <Cell key={x.name} fill={colors[i]} />
-                ))}
-              </Pie>
-              <Tooltip
-                cursor={{ fill: "#07160A" }}
-                contentStyle={{ background: "#030804", borderColor: "#07160A" }}
-                itemStyle={{ color: "#99CFA4" }}
-                formatter={usd}
+        <small>Select an exception type to investigate</small>
+        <div className="composition">
+          <div className="donut">
+            <svg viewBox="0 0 120 120" aria-hidden="true">
+              <circle
+                cx="60"
+                cy="60"
+                r="50"
+                fill="none"
+                stroke="var(--line)"
+                strokeWidth="14"
               />
-            </PieChart>
-          </ResponsiveContainer>
-          <div className="absolute top-1/2 left-1/2 -translate-1/2 text-center pointer-events-none">
-            <b className="text-xl">{r.unpriced}</b>
-            <small>unpriced</small>
+              {r.types.map((x) => {
+                const pct = total ? (100 * Number(x.value)) / total : 0;
+                const start = offset;
+                offset += pct;
+                if (!pct) return null;
+                const length = pct === 100 ? 100 : Math.max(pct * 0.8, pct - 1);
+                return (
+                  <circle
+                    key={x.name}
+                    fill="none"
+                    cx="60"
+                    cy="60"
+                    r="50"
+                    pathLength="100"
+                    strokeWidth={focus === x.name ? 17 : 14}
+                    transform="rotate(-90 60 60)"
+                    stroke={colors[x.name]}
+                    strokeDasharray={length + " " + (100 - length)}
+                    strokeDashoffset={-start}
+                    onPointerEnter={() => select(x.name)}
+                    onPointerLeave={() => select("")}
+                    onClick={() => filter("kind", x.name)}
+                  />
+                );
+              })}
+            </svg>
+            <div>
+              {hovered && total
+                ? ((100 * Number(hovered.value)) / total).toFixed(1) + "%"
+                : r.unpriced}
+              <small>{hovered && total ? "of exposure" : "unpriced"}</small>
+            </div>
+          </div>
+          <div>
+            {r.types.map((x) => (
+              <button
+                className="legend-row"
+                key={x.name}
+                onPointerEnter={() => select(x.name)}
+                onPointerLeave={() => select("")}
+                onFocus={() => select(x.name)}
+                onBlur={() => select("")}
+                onClick={() => filter("kind", x.name)}
+              >
+                <i style={{ background: colors[x.name] }} />
+                {x.name} ({x.count})<b>{usd(x.value)}</b>
+              </button>
+            ))}
+            {!r.types.length && <small>No matching exceptions</small>}
           </div>
         </div>
-        {r.types.map((x, i) => (
-          <button
-            key={x.name}
-            onClick={() => filter("kind", x.name)}
-            className="flex w-full items-center border-0 p-1 text-xs gap-2"
-          >
-            <span
-              className="w-2 h-2 rounded-full"
-              style={{ background: colors[i] }}
-            />
-            {x.name} ({x.count})<b className="ml-auto">{usd(x.value)}</b>
-          </button>
-        ))}
       </section>
     </div>
   );

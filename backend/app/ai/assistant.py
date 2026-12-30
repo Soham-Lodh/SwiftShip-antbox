@@ -5,7 +5,7 @@ from app.services import analytics_tools
 import os, time, random, re, json, threading, math
 from contextlib import contextmanager
 import httpx
-from app.core.db import engine, scope, sql
+from app.core.db import get_engine, scope, sql
 from app.services.service import current, dashboard
 from app.services.correspondence import guidance
 from app.services.insights import explain, wants_action
@@ -97,7 +97,7 @@ class Provider:
 
 @contextmanager
 def scoped(w, rev):
-    with engine.begin() as c:
+    with get_engine().begin() as c:
         scope(c)
         current(c, w, rev, True)
         yield c

@@ -1,8 +1,8 @@
 # SwiftShip Control Tower
 
-A synthetic logistics reconciliation demo. React, Vite, Tailwind and Recharts run independently of FastAPI. The browser talks only to the API. SQLAlchemy and Psycopg access PostgreSQL. A private schema holds source files, records, cases, exposures, PDFs and pgvector knowledge. Nothing requires Gemini to import, reconcile or report.
+A synthetic logistics reconciliation demo. React, Vite, Tailwind and interactive charts run independently of FastAPI. The browser talks only to the API. SQLAlchemy and Psycopg access PostgreSQL. A private schema holds source files, records, cases, exposures, PDFs and pgvector knowledge. Nothing requires Gemini to import, reconcile or report.
 
-[Import screen](docs/intake.webp) · [Assistant alongside the dashboard](docs/chat.webp) · [Verify stored records](backend/app/db/sql/verify_storage.sql)
+[Homepage](docs/home.webp) · [Import screen](docs/intake.webp) · [Verification](docs/verification.webp) · [Assistant alongside the dashboard](docs/chat.webp) · [Verify stored records](backend/app/db/sql/verify_storage.sql)
 
 ## First run
 
@@ -74,9 +74,9 @@ Open [dashboard](http://localhost:5173), [API docs](http://localhost:8000/docs) 
 
 ## Repository layout
 
-The backend is a package, not a root-module collection. `backend/main.py` is only the stable ASGI launcher; implementation is under `backend/app/`: `api` contains HTTP routes, `core` contains configuration/database/write coordination, `data` contains ingestion and provenance, `domain` contains financial logic, `services` contains orchestration, `ai` contains Copilot behavior, and `db/sql` plus `db/migrations` contain database assets. Backend tests live in `backend/tests` and the independent audit lives in `backend/scripts`.
+The backend is a package, not a root-module collection. `backend/main.py` is only the stable ASGI launcher; implementation is under `backend/app/`: `api` contains HTTP routes, `core` contains configuration/database/write coordination, `data` contains ingestion and provenance, `domain` contains financial logic, `services` contains orchestration, `ai` contains Copilot behavior, and `db/sql` plus `db/migrations` contain database assets. Backend tests live in `backend/tests` and the cross-project audit lives in `scripts/independent_audit.py`.
 
-The frontend entrypoint remains `frontend/src/main.jsx` because Vite loads it directly. UI implementation is under `frontend/src/components`, reusable infrastructure under `frontend/src/lib`, hooks under `frontend/src/hooks`, page composition under `frontend/src/pages`, styles under `frontend/src/styles`, and tests under `frontend/tests`. There are no duplicate implementation modules in the old `src` or backend root locations.
+Vite loads `frontend/src/entry.jsx` and the workspace loads `frontend/src/main.jsx` on demand. UI implementation is under `frontend/src/components`, reusable infrastructure under `frontend/src/lib`, hooks under `frontend/src/hooks`, page composition under `frontend/src/pages`, styles under `frontend/src/styles`, and tests under `frontend/tests`. There are no duplicate implementation modules in the old `src` or backend root locations.
 
 ## Configuration
 
@@ -94,14 +94,14 @@ The app does not use Supabase Auth, REST or Storage. No publishable key, secret 
 
 ## Demo and evidence
 
-1. First visit shows three empty upload slots. The first validation creates an empty workspace. To reproduce the results below, choose Sample files, unzip the bundle and select data from samples/dirty. Set the cutoff to 2026-12-30 00:00 UTC, validate, then generate the report. Use Overview to filter ATLAS ($2,190.76) and reset. Select a case to compare the raw row and normalized values from each source. The SLA denominator uses carrier and tier filters. Quarantine always shows the entire workspace.
+1. Choose **Start scan** from the homepage to open the three empty upload slots. The first validation creates an empty workspace. To reproduce the results below, choose Sample files, unzip the bundle and select data from samples/dirty. Set the cutoff to 2026-12-30 00:00 UTC, validate, then generate the report. Use Overview to filter ATLAS ($2,190.76) and reset. Select a case to compare the raw row and normalized values from each source. The SLA denominator uses carrier and tier filters. Quarantine always shows the entire workspace.
 2. Reports ranks fixes separately from individual cases. Choose **Explain with copilot** to open a case-specific explanation and supporting evidence in the assistant. Select **Email draft** on any exception row, in its evidence dialog, or under a top diagnosis. The Correspondence selector lists every case matching the current report filters. Billing cases have carrier disputes, SLA and stalled cases have customer updates, and conflicts have internal verification requests. Copy the subject, body or entire draft. **Open in Gmail** passes the subject and body to Gmail in a new tab via a compose URL. No recipients are prefilled. Check your sending account, add recipients and review the text before sending. Only use synthetic data since compose URLs may appear in browser history. The app never sends mail. The full PDF always covers all records.
-3. Escalate a case or approve a billing dispute. Check Audit trail. Resolved is terminal and does not establish a cash recovery.
+3. Escalate a case or approve a billing dispute. Check **Data health → Workspace history**. Resolved is terminal and does not establish a cash recovery.
 4. Data health → Simulate dirty feed. An ERP alias, repeated scan and malformed order go through the pipeline. Edit the last invalid order_value to 1250 and replay. Inspect updated counts and audit.
-5. Import data → Sample files. Unzip and select the three files from one directory. Validate, inspect the counts, then confirm. Upload golden twice, try fatal_invalid, then replacement. The first produces $160, the repeat is skipped, the invalid batch preserves the previous report, and replacement uses RP orders. A new independent tab starts blank.
+5. New report → Sample files. Unzip and select the three files from one directory. Validate, inspect the counts, then confirm. Upload golden twice, try fatal_invalid, then replacement. The first produces $160, the repeat is skipped, the invalid batch preserves the previous report, and replacement uses RP orders. A new independent tab starts blank.
 6. Open the bottom-right assistant and ask “What is the final analysis?”, “What do the orphan records say?” and “What should I do now?”. Expand Sources to inspect the supporting cases. Switch pages or minimize the drawer while a reply is pending. The same thread stays mounted. The assistant can look up an exact order such as SS-0015, a carrier, SLA performance or total exposure. It uses workspace-wide data independent of page filters. Only synthetic data belongs here.
 
-[Input dictionary](data/README.md) · [Schema and aliases](data/schema.json) · [Candidate checklist](HANDOVER_CHECKLIST.md)
+[Input dictionary](backend/data/README.md) · [Schema and aliases](backend/data/schema.json) · [Candidate checklist](HANDOVER_CHECKLIST.md)
 
 ## Data visibility and runtime checks
 
@@ -133,7 +133,7 @@ For live chat set AI_ENABLED=true and supply backend-only keys. The example puts
 ## Reading the results
 
 - Confirmed outstanding is the exposure still supported by source records. Projected outstanding also deducts unlinked operator claims and reported prevention. For example, a $100 overcharge with a $40 credit and an unlinked $40 claim shows $60 confirmed and $20 projected. Linking that claim to the credit makes both balances $60. The API exposes confirmed_remaining and projected_remaining. The legacy remaining, recovered and rate fields are projections.
-- Outstanding overcharges exclude invoices brought within tolerance. Historical cases remain searchable. Workflow state is independent of financial status. Audit trail offers read-only access to earlier actions and settlements in this workspace only.
+- Outstanding overcharges exclude invoices brought within tolerance. Historical cases remain searchable. Workflow state is independent of financial status. Data health → Workspace history offers read-only access to earlier actions and settlements in this workspace only.
 - Carrier timestamps show freshness at the chosen cutoff. Tracking older than three expected intervals for an active carrier indicates a suspected interruption. There is no live heartbeat integration. Historical records alone cannot confirm an outage.
 - The assistant answers definitions and assignment questions without an upload. Try “What is SLA?”, “How is the SLA breach rate calculated?” and after import “What is our SLA breach rate?”. Local language and topic filters cover common English patterns and obfuscations. They cannot guarantee detection of every paraphrase or language. Financial arithmetic stays in Python.
 
@@ -154,16 +154,24 @@ A workspace row lock serializes writers. Stale revisions or unexpected case stat
 
 ## Verification
 
-From backend using the virtual environment Python, run `python -m pytest -q`. For the integration test use a **disposable migrated PostgreSQL database**. Set DATABASE_URL for that shell first. Then use `RUN_DB_TESTS=1 .venv/bin/python -m pytest -q` on Linux, `RUN_DB_TESTS=1 .venv/Scripts/python.exe -m pytest -q` in Git Bash or `$env:RUN_DB_TESTS='1'` followed by `..venv\Scripts\python.exe -m pytest -q` in PowerShell. Run the independent audit with `python scripts/independent_audit.py`; it prints the number of passing checks and validates the data contract, exact money, case identity, gross recovery-rate accounting, fully recovered history, credit reconciliation, duplicate batch cutoff handling, historical replacement cutoffs, CSV export guards, integration monitoring, dataset isolation, Copilot routing and guardrails, and structure. No paid AI calls run in tests.
+From backend using the virtual environment Python, run `python -m pytest -q`. For the integration test use a **disposable migrated PostgreSQL database**. Set DATABASE_URL for that shell first. Then use `RUN_DB_TESTS=1 .venv/bin/python -m pytest -q` on Linux, `RUN_DB_TESTS=1 .venv/Scripts/python.exe -m pytest -q` in Git Bash or `$env:RUN_DB_TESTS='1'` followed by `.\.venv\Scripts\python.exe -m pytest -q` in PowerShell. Run the independent audit with `python ../scripts/independent_audit.py`; it prints the number of passing checks and validates the data contract, exact money, case identity, gross recovery-rate accounting, fully recovered history, credit reconciliation, duplicate batch cutoff handling, historical replacement cutoffs, CSV export guards, integration monitoring, dataset isolation, Copilot routing and guardrails, and structure. No paid AI calls run in tests.
 
-From frontend run `npm ci`, `npm test`, `npm run lint` (format check) and `npm run build`. For browser smoke, start both servers with AI off. In a separate Python environment install playwright and run `python -m playwright install chromium`, then `python scripts/browser.py` from the root. The additional script `python scripts/cases_browser.py` checks case actions and intercepts Gmail compose links locally. Regenerate fixtures with `python scripts/generate_datasets.py` and check `git diff -- data`.
+From frontend run `npm ci`, `npm test`, `npm run lint` (format check) and `npm run build`. For browser smoke, start both servers with AI off. In a separate Python environment install playwright and run `python -m playwright install chromium`, then `python scripts/browser.py` from the root. The additional script `python scripts/cases_browser.py` checks case actions and intercepts Gmail compose links locally. Regenerate fixtures with `python backend/scripts/generate_datasets.py` and check `git diff -- backend/data`.
 
-Verified locally on Python 3.12, PostgreSQL 16 with pgvector and Node 24. Clean install, migration, 36/36 repository audit checks, 52 backend tests with AI disabled, 8 frontend tests, format check, production build and Chromium desktop/mobile smoke with Gemini disabled passed. The dirty sample at 2026-12-30 00:00 UTC has 191 valid orders, 541 tracking events and 204 billing rows. Gross potential exposure $9,933.73, 52/185 SLA breaches, 43 overcharges and 10 rejected rows. The independent golden case is $210 minus $150 plus 5% of $2,000. No verified recovered cash is asserted.
+Verified locally on Python 3.12, PostgreSQL 16 with pgvector and Node 24. Clean install, migration, 36/36 repository audit checks, 52 backend tests with AI disabled, 9 frontend tests, format check, production build and Chromium desktop/mobile smoke with Gemini disabled passed. The dirty sample at 2026-12-30 00:00 UTC has 191 valid orders, 541 tracking events and 204 billing rows. Gross potential exposure $9,933.73, 52/185 SLA breaches, 43 overcharges and 10 rejected rows. The independent golden case is $210 minus $150 plus 5% of $2,000. No verified recovered cash is asserted.
 
 ## Hosting and limitations
 
 1. Provision Supabase PostgreSQL with vector support and apply the migration. Verify /api/ready on the deployed API. This project's private schema and extension were provisioned through Supabase. Direct pooler DNS was unavailable in the development sandbox.
-2. Render web service, repository root, Python 3.12. Build with `pip install -r backend/requirements.lock`. Start with `cd backend && python -m alembic upgrade head && python -m uvicorn main:app --host 0.0.0.0 --port $PORT`. Keep the root so data/ is available. Configure backend variables in Render. If using a restricted runtime role, run migrations separately as owner and remove the migration step from start.
-3. Vercel project root frontend, Vite, `npm ci`, `npm run build`, output dist. Set VITE_API_BASE_URL to the HTTPS Render URL plus /api. Add the exact Vercel origin to backend CORS_ORIGINS, restart, then smoke-test in a signed-out window.
+2. Deploy the API from `backend` with the FastAPI preset. Follow the [standalone Vercel setup](backend/README.md) for environment variables, migrations, request limits and smoke checks. Render can also use `backend` as its root with `pip install -r requirements.lock` and `python -m uvicorn main:app --host 0.0.0.0 --port $PORT` after migration.
+3. Deploy a separate Vercel frontend project rooted at `frontend` with Vite, `npm ci`, `npm run build` and output `dist`. Set VITE_API_BASE_URL to the HTTPS backend origin plus /api. Add the exact frontend origin to backend CORS_ORIGINS and redeploy.
 4. Demo only. Browser tokens isolate visitors but provide no identity verification. Five MB and 5,000 rows per source, 250 workspaces, seven-day cleanup from last publish on new workspace creation. Rate limiting and AI cooldowns are per process. Large reports and case lists are in memory. Use synthetic files only. No live feed, automatic recovery, production access controls or public deployment is claimed.
 5. The assignment requires the candidate to write CUSTOMER_HANDOVER.md personally, verify public links and submit. The optional walkthrough must also be recorded by the candidate.
+
+## Web routes and motion
+
+The production build prerenders the public homepage at `/` and emits `scan/index.html` and `404.html`. Serve the contents of `frontend/dist` from the site root with directory indexes and a custom 404 page. Avoid a blanket redirect of unknown paths to the homepage. Set `VITE_SITE_URL` to the final public origin at build time for canonical and social image URLs.
+
+The workspace loads on `/scan/`. **New report** opens a new import while retaining the saved report until replacement succeeds. Validation and publication follow server events. The last transition waits for the refreshed snapshot. Reduced motion removes animated travel, rain and shimmer.
+
+The alpine photograph is generated artwork. The truck uses a transparent Blender Cycles render with animated scenery and road reflections. The browser does not require Blender or a WebGL context. Manrope is self-hosted under the license in frontend/public.

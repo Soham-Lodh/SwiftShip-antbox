@@ -10,6 +10,7 @@ with sync_playwright() as p:
     errors = []
     page.on("pageerror", lambda e: (print(e), errors.append(str(e))))
     page.goto(os.getenv("APP_URL", "http://localhost:5173"))
+    page.locator(".pitch").get_by_role("link", name="Start scan").click()
 
     def click(label):
         page.get_by_role("button", name=label, exact=True).first.click()
@@ -32,7 +33,7 @@ with sync_playwright() as p:
     for name in ["erp", "tracking", "billing"]:
         page.get_by_label(name, exact=True).set_input_files(
             Path(__file__).resolve().parents[1]
-            / "data"
+            / "backend" / "data"
             / "samples"
             / "dirty"
             / (name + ".csv")
@@ -40,6 +41,8 @@ with sync_playwright() as p:
     page.locator("input[type=datetime-local]").fill("2026-12-30T00:00")
     click("Validate files")
     click("Generate report")
+    page.locator(".verification").wait_for(state="hidden")
+    page.locator(".metrics").wait_for()
     see("$9,933.73")
     see("Risk composition")
     page.wait_for_timeout(400)
@@ -50,7 +53,8 @@ with sync_playwright() as p:
     see("Original · row")
     click("Escalate")
     see("Escalated")
-    click("Audit trail")
+    click("Data health")
+    page.get_by_text("Workspace history",exact=True).click()
     see("Open →")
     click("Overview")
     page.get_by_label("carrier", exact=True).select_option("ATLAS")
@@ -132,17 +136,19 @@ with sync_playwright() as p:
     click("Open SwiftShip assistant")
     see("2190.76")
     click("Minimize assistant")
-    click("Import data")
+    click("New report")
     for s in ["erp", "tracking", "billing"]:
         page.get_by_label(s, exact=True).set_input_files(
             Path(__file__).resolve().parents[1]
-            / "data"
+            / "backend" / "data"
             / "samples"
             / "golden"
             / (s + ".json")
         )
     click("Validate files")
     click("Confirm replacement & analyze")
+    page.locator(".verification").wait_for(state="hidden")
+    page.locator(".metrics").wait_for()
     see("$160.00")
     assert page.evaluate("!sessionStorage.thread")
     page.set_viewport_size({"width": 390, "height": 844})

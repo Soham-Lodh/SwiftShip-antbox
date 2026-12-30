@@ -22,6 +22,7 @@ with sync_playwright() as p:
         ),
     )
     page.goto(os.getenv("APP_URL", "http://localhost:5173"))
+    page.locator(".pitch").get_by_role("link", name="Start scan").click()
 
     def click(name):
         page.get_by_role("button", name=name, exact=True).first.click()
@@ -29,7 +30,7 @@ with sync_playwright() as p:
     for s in ("erp", "tracking", "billing"):
         page.get_by_label(s, exact=True).set_input_files(
             Path(__file__).resolve().parents[1]
-            / "data"
+            / "backend" / "data"
             / "samples"
             / "dirty"
             / (s + ".csv")
@@ -37,6 +38,8 @@ with sync_playwright() as p:
     page.locator("input[type=datetime-local]").fill("2026-12-30T00:00")
     click("Validate files")
     click("Generate report")
+    page.locator(".verification").wait_for(state="hidden")
+    page.locator(".metrics").wait_for()
     click("Reports")
     assert page.locator(".draft-picker option").count() == 122
     for i, order in enumerate(["SS-0119", "SS-0180", "SS-0189"]):

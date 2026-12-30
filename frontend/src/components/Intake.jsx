@@ -19,19 +19,6 @@ const inputs = [
   ["tracking", "Carrier tracking", "Shipment events and timestamps", Route],
   ["billing", "Billing ledger", "Invoices, credits and refunds", ReceiptText],
 ];
-export function Mark() {
-  return (
-    <svg
-      width="37"
-      height="32"
-      viewBox="0 0 40 32"
-      fill="#F24D5C"
-      aria-hidden="true"
-    >
-      <path d="M1 4H38L33 11H12L9 15H1L8 7H1ZM11 14H31L26 21H6ZM4 24H23L18 31H0Z" />
-    </svg>
-  );
-}
 export function Skeleton() {
   return (
     <div className="skeleton" aria-label="Loading report" role="status">
@@ -84,26 +71,33 @@ export function Import({ run, rev, send, change, busy, notice, replace }) {
   return (
     <MotionConfig reducedMotion="user">
       <div className="intake">
-        {!replace && (
-          <div className="hero">
-            <div>
-              <div className="eyebrow">
-                <span />
-                SwiftShip Logistics / Operations
-              </div>
-              <h1>Import your data</h1>
-              <p>
-                Reconcile delivery promises, tracking scans and freight charges
-                in one report.
-              </p>
+        <div className="hero">
+          <div>
+            <div className="eyebrow">
+              <span />
+              Workspace / Import
             </div>
-            <Freight />
+            <h1>{replace ? "Start a new scan" : "Import your data"}</h1>
+            <p>
+              Reconcile delivery promises, tracking scans and freight charges in
+              one report.
+            </p>
+            {!replace && (
+              <button
+                className="sample-button"
+                onClick={() => change("/sample", {}, true)}
+              >
+                Explore sample workspace <ArrowRight size={16} />
+              </button>
+            )}
           </div>
-        )}
+          <Freight />
+        </div>
         {replace && (
           <p>
-            Replace this tab’s dataset only after validation. Previous records,
-            reports and chat will be cleared when a new batch commits.
+            Replace this tab’s dataset only after validation. Your current
+            report stays available until you confirm a new batch. Save a PDF
+            first if you need a copy.
           </p>
         )}
         <div className="manifest">
@@ -277,14 +271,13 @@ export function Import({ run, rev, send, change, busy, notice, replace }) {
                     )
               }
             >
-              {busy ||
-                (!preview
-                  ? "Validate files"
-                  : preview.same
-                    ? "Keep current report"
-                    : replace
-                      ? "Confirm replacement & analyze"
-                      : "Generate report")}
+              {!preview
+                ? "Validate files"
+                : preview.same
+                  ? "Keep current report"
+                  : replace
+                    ? "Confirm replacement & analyze"
+                    : "Generate report"}
               <ArrowRight size={17} />
             </button>
           </div>
