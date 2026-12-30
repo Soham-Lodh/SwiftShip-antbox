@@ -1,0 +1,64 @@
+@import "tailwindcss";
+@layer base {
+  body {
+    @apply bg-[#f4f6fa] text-[#142342] text-sm antialiased;
+  }
+  button,
+  select,
+  input,
+  textarea,
+  .btn {
+    @apply bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm;
+  }
+  button,
+  select,
+  .btn {
+    @apply cursor-pointer transition hover:border-blue-400 hover:text-blue-700;
+  }
+  button:disabled {
+    @apply opacity-50 cursor-wait;
+  }
+  button:focus-visible,
+  a:focus-visible {
+    @apply outline-2 outline-blue-400;
+  }
+  h1 {
+    @apply text-3xl font-semibold tracking-tight;
+  }
+  h2 {
+    @apply font-semibold text-lg tracking-tight mb-3;
+  }
+  small {
+    @apply block text-xs text-slate-500 leading-5;
+  }
+  section {
+    @apply bg-white border border-slate-200 rounded-2xl p-5 min-w-0 shadow-sm;
+  }
+  table {
+    @apply text-left w-full text-sm whitespace-nowrap;
+  }
+  th {
+    @apply font-medium text-xs bg-slate-50 text-slate-500;
+  }
+  td,
+  th {
+    @apply px-3 py-3 border-b border-slate-100;
+  }
+  pre {
+    @apply whitespace-pre-wrap break-all bg-slate-50 p-3 text-xs rounded-lg;
+  }
+}
+@layer components {
+  .primary {
+    @apply inline-flex justify-center items-center gap-2 bg-[#2458dc] text-white border-0 hover:text-white hover:bg-blue-800;
+  }
+  .row {
+    @apply flex items-center gap-2 flex-wrap;
+  }
+  .link {
+    @apply border-0 p-0 text-blue-700 bg-transparent hover:underline;
+  }
+  .tag {
+    @apply bg-blue-50 text-blue-800 rounded-md text-xs px-2 py-1;
+  }
+}

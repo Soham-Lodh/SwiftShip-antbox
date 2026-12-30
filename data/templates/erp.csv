@@ -1,0 +1,2 @@
+order_id,customer_name,customer_tier,carrier_code,created_at,promised_delivery_at,order_status,currency,order_value,contracted_shipping_rate
+SS-0001,Studio 1,Standard,Northstar,2026/12/02,2026-12-05T00:00:00Z,Confirmed,USD,521,150

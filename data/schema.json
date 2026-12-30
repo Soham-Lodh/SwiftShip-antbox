@@ -1,0 +1,74 @@
+{
+  "erp": {
+    "required": [
+      "order_id",
+      "customer_name",
+      "customer_tier",
+      "carrier_code",
+      "created_at",
+      "promised_delivery_at",
+      "order_value",
+      "currency",
+      "order_status"
+    ],
+    "optional": [
+      "contracted_shipping_rate",
+      "contracted_currency",
+      "shipment_id",
+      "customer_email",
+      "service_level"
+    ],
+    "aliases": {
+      "orderId": "order_id",
+      "order_number": "order_id",
+      "promisedDate": "promised_delivery_at",
+      "promised_delivery": "promised_delivery_at",
+      "carrierCode": "carrier_code",
+      "contractedRate": "contracted_shipping_rate"
+    }
+  },
+  "tracking": {
+    "required": [
+      "event_id",
+      "order_id",
+      "carrier_code",
+      "status",
+      "event_timestamp"
+    ],
+    "optional": [
+      "received_at",
+      "shipment_id",
+      "location"
+    ],
+    "aliases": {
+      "orderId": "order_id",
+      "order_number": "order_id",
+      "carrierCode": "carrier_code",
+      "eventId": "event_id",
+      "timestamp": "event_timestamp",
+      "eventTime": "event_timestamp"
+    }
+  },
+  "billing": {
+    "required": [
+      "invoice_id",
+      "order_id",
+      "carrier_code",
+      "amount",
+      "currency",
+      "invoice_date"
+    ],
+    "optional": [
+      "transaction_type",
+      "shipment_id",
+      "charge_type",
+      "payment_status",
+      "related_invoice_id"
+    ],
+    "aliases": {
+      "orderId": "order_id",
+      "order_number": "order_id",
+      "carrierCode": "carrier_code"
+    }
+  }
+}

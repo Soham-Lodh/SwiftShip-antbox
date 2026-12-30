@@ -1,1 +1,121 @@
-# SwiftShip-antbox
+# SwiftShip Control Tower
+
+A synthetic logistics reconciliation demo. React, Vite, Tailwind and Recharts run independently of FastAPI. The browser talks only to the API. SQLAlchemy and Psycopg access PostgreSQL. A private schema holds source files, records, cases, exposures, PDFs and pgvector knowledge. Nothing requires Gemini to import, reconcile or report.
+
+## First run
+
+Use Python 3.12, Node 24 and a PostgreSQL database with pgvector available. Open two terminals at the repository root. No virtual environment activation, shell script execution policy change or global npm install is necessary. Create each environment file **once**. Preserve existing local settings on subsequent runs.
+
+### Git Bash on Windows
+
+Terminal 1
+
+```bash
+cd backend
+py -3.12 -m venv .venv
+.venv/Scripts/python.exe -m pip install -r requirements.lock
+cp -n .env.example .env
+notepad.exe .env
+# Save DATABASE_URL before continuing
+.venv/Scripts/python.exe -m alembic upgrade head
+.venv/Scripts/python.exe -m uvicorn main:app --reload --port 8000
+```
+
+Terminal 2
+
+```bash
+cd frontend
+cp -n .env.example .env
+npm ci
+npm run dev
+```
+
+### Windows PowerShell
+
+Terminal 1
+
+```powershell
+Set-Location backend
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+notepad.exe .env
+# Save DATABASE_URL before continuing
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m uvicorn main:app --reload --port 8000
+```
+
+Terminal 2
+
+```powershell
+Set-Location frontend
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+npm.cmd ci
+npm.cmd run dev
+```
+
+### Linux or macOS
+
+```bash
+cd backend
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.lock
+cp -n .env.example .env
+# Edit backend/.env with your own database URI
+.venv/bin/python -m alembic upgrade head
+.venv/bin/python -m uvicorn main:app --reload --port 8000
+```
+
+In the second terminal use the same frontend commands as Git Bash. For subsequent starts run only the uvicorn and npm dev commands in their respective folders. Run migrations after schema changes. Stop either service with Ctrl+C.
+
+Open [dashboard](http://localhost:5173), [API docs](http://localhost:8000/docs) or [readiness](http://localhost:8000/api/ready). Keep the API URL ending in /api. If Vite uses another port update CORS_ORIGINS and restart the API. If database setup fails, check the pooler host, encoded password, TLS and extension permission before retrying.
+
+## Configuration
+
+| Location | Setting | Meaning |
+|---|---|---|
+| frontend/.env | VITE_API_BASE_URL | Public FastAPI base only. Rebuild after changing. |
+| backend/.env | DATABASE_URL | Copy Supabase Connect → Session pooler. Use postgresql+psycopg, the pooler username, URL-encoded password and sslmode=require. A local disposable database can use postgresql+psycopg://postgres@127.0.0.1:5432/swiftship. |
+| backend/.env | CORS_ORIGINS | Comma-separated exact browser origins without trailing slash or spaces. |
+| backend/.env | APP_ENV | Environment label. No authentication is enabled in any environment. |
+| backend/.env | AI_ENABLED, GEMINI_API_KEYS, GEMINI_MODELS | Default off. Set true and ordered, comma-separated authorized keys and native function-calling model IDs available to those projects. |
+| backend/.env | GEMINI_EMBEDDING_MODEL, EMBEDDING_DIMENSION | Optional model supporting batchEmbedContents with 768 dimensions. Changing dimensions needs a migration. |
+| backend/.env | AI_REQUEST_DEADLINE_SECONDS, AI_MAX_TOTAL_ATTEMPTS, AI_MAX_ATTEMPTS_PER_PAIR | Default 30 seconds, 9 total attempts, at most 3 for each eligible key/model pair. |
+
+The app does not use Supabase Auth, REST or Storage. No publishable key, secret API key or JWKS URL is needed. Keep secrets out of browser variables and Git. Rotate exposed credentials. Use the schema owner for migration and a restricted database user for serving where possible. The initial migration is idempotent on the provisioned SwiftShip schema. Running Alembic registers its version separately.
+
+## Demo and evidence
+
+1. First visit generates a random browser workspace and imports the dirty sample. Use Overview to filter ATLAS ($2,190.76) and reset. Select a case to compare the raw row and normalized values from each source. The SLA denominator uses carrier and tier filters. Quarantine always shows the entire workspace.
+2. Reports ranks fixes separately from individual cases. Copy either draft or download the stored full PDF. The PDF covers all records even if filters are active. No email is sent.
+3. Escalate a case or approve a billing dispute. Check Audit trail. Resolved is terminal and does not establish a cash recovery.
+4. Data health → Simulate dirty feed. An ERP alias, repeated scan and malformed order go through the pipeline. Edit the last invalid order_value to 1250 and replay. Inspect updated counts and audit.
+5. Import data → Download sample ZIP. Unzip and select the three files from one directory. Validate, inspect the counts, then confirm. Upload golden twice, try fatal_invalid, then replacement. The first produces $160, the repeat is skipped, the invalid batch preserves the previous report, and replacement uses RP orders. Restore demo when finished.
+6. Copilot can look up an exact order such as SS-0015, a carrier, SLA performance or total exposure. It uses workspace-wide data independent of page filters. Only synthetic data belongs here.
+
+[Input dictionary](data/README.md) · [Schema and aliases](data/schema.json) · [Candidate checklist](HANDOVER_CHECKLIST.md)
+
+## Calculation and lifecycle
+
+- backend/ingest.py validates files, maps columns, converts currencies, orders identifiers and separates duplicate replays from contradictory payloads. Check data/templates and data/samples. Every received row is accepted, duplicated or quarantined. Orphans are a subset of accepted rows.
+- backend/service.py locks the workspace row and checks its revision. The previous records are removed inside an uncommitted transaction. PostgreSQL readers keep the old snapshot until all writes, reconciliation, exposure checks and PDF creation commit. A failure rolls everything back. Incremental operations rebuild from saved rows and corrections, retaining the original raw evidence and audit. A normalized fingerprint includes the snapshot and policy. Batch summaries survive replacement.
+- backend/finance.py uses Decimal, half-up to USD cents. Synthetic December 2026 FX assumptions are USD 1, EUR 1.10 and GBP 1.25. Enterprise SLA is 5% of normalized value, Standard 2%. Use the larger of that penalty or largest matching refund claim. Assume claims relate to that breach. First credible delivery strictly after promise or no delivery past promise triggers SLA. Exclude cancelled orders and contradictory delivery histories from the denominator. An active scan older than 48 hours is an unpriced stall.
+- Freight is ordered by invoice date then ID. Dispute the full excess only above $1 tolerance. Distinct subsequent freight charges and cancelled bills are fully disallowed. Only explicitly linked confirmed credits reduce exposure. Orphan charges are provisional. Each priced case has one ledger entry. An unresolved amount is unpriced. The scenario's monthly estimate is not a calculation input.
+- backend/assistant.py uses Gemini REST function calling to select read-only evidence IDs. The server renders typed facts and rejects unknown IDs. Optional diagnoses use constrained sentence forms with server-filled evidence. Embeddings are indexed lazily in batches of up to 24 chunks per question, scoped to the workspace and invalidated on revision change. Retrieval can be partial while indexing. SQL and Python compute complete totals. Without Gemini the copilot uses supported keyword and ID lookups. No unrestricted SQL, writes, general reasoning guarantee or previous-turn memory.
+- Transient timeouts and server failures retry with backoff. Unsupported models and invalid credentials skip eligible pairs. Quota responses enter cooldown and fall back without key hopping. Provider availability and model access vary. [Models](https://ai.google.dev/gemini-api/docs/models) · [Function calling](https://ai.google.dev/gemini-api/docs/function-calling) · [Embeddings](https://ai.google.dev/gemini-api/docs/embeddings) · [Pooler](https://supabase.com/docs/guides/database/connecting-to-postgres).
+
+## Verification
+
+From backend using the virtual environment Python, run `python -m pytest -q`. For the integration test use a **disposable migrated PostgreSQL database**. Set DATABASE_URL for that shell first. Then use `RUN_DB_TESTS=1 .venv/bin/python -m pytest -q` on Linux, `RUN_DB_TESTS=1 .venv/Scripts/python.exe -m pytest -q` in Git Bash or `$env:RUN_DB_TESTS='1'` followed by `.\.venv\Scripts\python.exe -m pytest -q` in PowerShell. This creates demo workspaces. No paid AI calls run in tests.
+
+From frontend run `npm ci`, `npm test`, `npm run lint` (format check) and `npm run build`. For browser smoke, start both servers with AI off. In a separate Python environment install playwright and run `python -m playwright install chromium`, then `python scripts/browser.py` from the root. Regenerate fixtures with `python scripts/generate_datasets.py` and check `git diff -- data`.
+
+Verified locally on Python 3.12, PostgreSQL 16 with pgvector and Node 24. Clean install, migration, 22 backend tests, 2 frontend tests, format check, production build and Chromium desktop/mobile smoke passed. The dirty sample at 2026-12-30 00:00 UTC has 191 valid orders, 541 tracking events and 204 billing rows. Gross potential exposure $9,933.73, 52/185 SLA breaches, 43 overcharges and 10 rejected rows. The independent golden case is $210 minus $150 plus 5% of $2,000. No verified recovered cash is asserted.
+
+## Hosting and limitations
+
+1. Provision Supabase PostgreSQL with vector support and apply the migration. Verify /api/ready on the deployed API. This project's private schema and extension were provisioned through Supabase. Direct pooler DNS was unavailable in the development sandbox.
+2. Render web service, repository root, Python 3.12. Build with `pip install -r backend/requirements.lock`. Start with `cd backend && python -m alembic upgrade head && python -m uvicorn main:app --host 0.0.0.0 --port $PORT`. Keep the root so data/ is available. Configure backend variables in Render. If using a restricted runtime role, run migrations separately as owner and remove the migration step from start.
+3. Vercel project root frontend, Vite, `npm ci`, `npm run build`, output dist. Set VITE_API_BASE_URL to the HTTPS Render URL plus /api. Add the exact Vercel origin to backend CORS_ORIGINS, restart, then smoke-test in a signed-out window.
+4. Demo only. Browser tokens isolate visitors but provide no identity verification. Five MB and 5,000 rows per source, 250 workspaces, seven-day cleanup from last publish on new workspace creation. Rate limiting and AI cooldowns are per process. Large reports and case lists are in memory. Use synthetic files only. No live feed, automatic recovery, production access controls or public deployment is claimed.
+5. The assignment requires the candidate to write CUSTOMER_HANDOVER.md personally, verify public links and submit. The optional walkthrough must also be recorded by the candidate.
