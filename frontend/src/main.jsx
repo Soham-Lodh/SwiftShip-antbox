@@ -1,4 +1,4 @@
-import { Recovery, Failures, Append } from "./Operations";
+import { Recovery, Failures, Append } from "./pages/OperationsPage";
 import React, { useState as state, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -18,16 +18,16 @@ import {
   ShieldAlert,
   X,
 } from "lucide-react";
-import { api, usd, base } from "./api";
-import { Import, Skeleton, Mark } from "./Intake";
+import { api, usd, base } from "./lib/api";
+import { Import, Skeleton, Mark } from "./components/Intake";
 const Charts = React.lazy(() =>
-  import("./Charts").then((m) => ({ default: m.Charts })),
+  import("./components/Charts").then((m) => ({ default: m.Charts })),
 );
-const Chat = React.lazy(() => import("./Chat"));
-import "./style.css";
-import { Correspondence } from "./Correspondence";
-import { Detail } from "./Detail";
-import { DraftDialog } from "./Draft";
+const Chat = React.lazy(() => import("./components/Chat"));
+import "./styles/style.css";
+import { Correspondence } from "./components/Correspondence";
+import { Detail } from "./components/Detail";
+import { DraftDialog } from "./components/Draft";
 const nav = {
   Overview: LayoutDashboard,
   Exceptions: TriangleAlert,
@@ -433,7 +433,13 @@ function App() {
                     {page === "Reports" ? (
                       <Reports
                         key={rev}
-                        {...{ r, open, explain, showDraft }}
+                        {...{
+                          r,
+                          open,
+                          explain,
+                          showDraft,
+                          revision: d.revision,
+                        }}
                         cases={d.cases}
                       />
                     ) : (

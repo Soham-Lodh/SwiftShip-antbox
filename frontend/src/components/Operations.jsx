@@ -1,0 +1,356 @@
+import React, { useState, useEffect } from "react";
+import { api, usd } from "../lib/api";
+
+export function Recovery({ r, cases, revision }) {
+  const m = r.recovery;
+  const [rates, set] = useState({
+    "Billing overcharge": 0,
+    "SLA breach": 0,
+    "Orphan or conflict": 0,
+  });
+  if (!m) return null;
+  const [estimate, setEstimate] = useState("0.00"),
+    [pending, setPending] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setPending(true);
+    api("/scenario?revision=" + revision, {
+      billing_reduction: rates["Billing overcharge"],
+      sla_reduction: rates["SLA breach"],
+      orphan_reduction: rates["Orphan or conflict"],
+    })
+      .then((x) => active && setEstimate(x.estimated_savings))
+      .catch(() => active && setEstimate("0.00"))
+      .finally(() => active && setPending(false));
+    return () => {
+      active = false;
+    };
+  }, [rates, revision]);
+  return (
+    <>
+      <section>
+        <h2>Recovery ledger</h2>
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+          {[
+            "identified",
+            "approved",
+            "disputed",
+            "recovered",
+            "prevented",
+            "remaining",
+          ].map((k) => (
+            <div key={k}>
+              <small className="capitalize">{k}</small>
+              <b className="text-xl tabular-nums">{usd(m[k])}</b>
+            </div>
+          ))}
+        </div>
+        <p>
+          Recovered · {m.rate == null ? "N/A" : m.rate + "%"} of identified
+          exposure. Approval and dispute figures can overlap. Closing a case
+          does not count as recovery.
+        </p>
+        <small>Billing exposure by payment status</small>
+        <div className="row">
+          {Object.entries(m.payments).map(([p, v]) => (
+            <span key={p}>
+              {p} · {usd(v)}
+            </span>
+          ))}
+        </div>
+      </section>
+      <section>
+        <h2>Potential savings · {pending ? "Calculating…" : usd(estimate)}</h2>
+        <p>
+          Estimate the effect of reducing outstanding exposure. The backend
+          calculates this with Decimal; these assumptions do not update the
+          ledger.
+        </p>
+        {Object.entries(rates).map(([k, v]) => (
+          <label key={k}>
+            {k} · {v}%
+            <input
+              className="w-full accent-gold"
+              type="range"
+              min="0"
+              max="100"
+              value={v}
+              onChange={(e) => set({ ...rates, [k]: Number(e.target.value) })}
+            />
+          </label>
+        ))}
+      </section>
+      <section>
+        <h2>Carrier performance</h2>
+        <small>
+          Volume excludes cancellations. SLA uses eligible orders. Average delay
+          covers confirmed late deliveries only. Case filters affect financial
+          figures and exception counts.
+        </small>
+        <div className="overflow-x-auto">
+          <table>
+            <thead>
+              <tr>
+                {[
+                  "Carrier",
+                  "Orders",
+                  "Breaches / eligible",
+                  "Breach rate",
+                  "Avg delay",
+                  "Overcharges",
+                  "Excess / order",
+                  "Stalled",
+                  "Recovered",
+                  "At risk",
+                ].map((t) => (
+                  <th key={t}>{t}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {r.carrier_metrics.map((x) => (
+                <tr key={x.name}>
+                  <td>{x.name}</td>
+                  <td>{x.volume}</td>
+                  <td>
+                    {x.breaches} / {x.eligible}
+                  </td>
+                  <td>{x.rate ? x.rate + "%" : "—"}</td>
+                  <td>{x.delay ? x.delay + " h" : "—"}</td>
+                  <td>{x.overcharges}</td>
+                  <td>{x.per_order ? usd(x.per_order) : "—"}</td>
+                  <td>{x.stalled}</td>
+                  <td>{usd(x.recovered)}</td>
+                  <td>{usd(x.risk)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {r.policy && (
+          <details>
+            <summary>Applied policy · {r.policy.version}</summary>
+            <pre>{JSON.stringify(r.policy, null, 2)}</pre>
+          </details>
+        )}
+      </section>
+    </>
+  );
+}
+
+export function Investigation({ x, change, busy }) {
+  const [kind, set] = useState("Evidence reviewed");
+  const cash = ["Recovered", "Prevented"].includes(kind);
+  return (
+    <>
+      {x.hypothesis && (
+        <section>
+          <h2>Verification</h2>
+          {x.observations.map((f) => (
+            <p key={f}>{f}</p>
+          ))}
+          {Object.entries(x.calculation).map(([label, v]) => (
+            <div key={label}>
+              <small>{label}</small>
+              {v}
+            </div>
+          ))}
+          <p>Possible cause · {x.hypothesis}</p>
+          <p>Still needed · {x.missing}</p>
+        </section>
+      )}
+      <section>
+        <h2>Financial outcome</h2>
+        <p>
+          {x.payment || "Unknown"} ·{" "}
+          {x.impact == null ? "Unpriced" : usd(x.remaining) + " outstanding"}
+        </p>
+        {x.entries?.map((e) => (
+          <p key={e.proof}>
+            {e.kind} · {usd(e.amount)} · {e.proof} ·{" "}
+            {e.verification || "Operator recorded"} ·{" "}
+            {new Date(e.created).toLocaleString()}
+          </p>
+        ))}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            change(
+              "/finance/" + x.id,
+              Object.fromEntries(new FormData(e.currentTarget)),
+            );
+          }}
+        >
+          <fieldset className="row" disabled={busy}>
+            <label>
+              Outcome
+              <select
+                name="kind"
+                value={kind}
+                onChange={(e) => set(e.target.value)}
+              >
+                <option>Evidence reviewed</option>
+                <option>Carrier response</option>
+                {x.type === "Billing overcharge" &&
+                  !Number(x.recovered) &&
+                  !Number(x.prevented) && (
+                    <>
+                      <option>Payment verified</option>
+                      <option>Unpaid verified</option>
+                    </>
+                  )}
+                {Number(x.remaining) > 0 && (
+                  <>
+                    {(x.type !== "Billing overcharge" ||
+                      x.payment === "Paid") && <option>Recovered</option>}
+                    {(x.type !== "Billing overcharge" ||
+                      ["Unpaid", "Pending"].includes(x.payment)) && (
+                      <option>Prevented</option>
+                    )}
+                  </>
+                )}
+              </select>
+            </label>
+            <label>
+              Verification
+              <select name="verification" defaultValue="Operator recorded">
+                <option>Operator recorded</option>
+                <option>Source confirmed</option>
+              </select>
+            </label>
+            {cash && (
+              <label>
+                USD
+                <input
+                  type="number"
+                  step=".01"
+                  min=".01"
+                  max={x.remaining}
+                  name="amount"
+                  required
+                />
+              </label>
+            )}
+            <label>
+              Source record ID
+              <input
+                name="source_id"
+                placeholder="Required for source-confirmed"
+              />
+            </label>
+            <label>
+              Evidence reference
+              <input
+                name="proof"
+                minLength={3}
+                maxLength={300}
+                required
+                placeholder="Credit note or ticket ID"
+              />
+            </label>
+            <button>Record outcome</button>
+          </fieldset>
+        </form>
+      </section>
+    </>
+  );
+}
+
+export function Failures({ busy }) {
+  const [rows, set] = useState([]),
+    [error, fail] = useState("");
+  useEffect(() => {
+    if (busy || !sessionStorage.swift) return;
+    const ctrl = new AbortController();
+    api("/failed", undefined, ctrl.signal)
+      .then(set)
+      .catch((e) => {
+        if (!ctrl.signal.aborted) fail(e.message);
+      });
+    return () => ctrl.abort();
+  }, [busy]);
+  async function download(x) {
+    try {
+      const url = URL.createObjectURL(await api("/failed/" + x.id));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = x.filename + ".bin";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch (e) {
+      fail(e.message);
+    }
+  }
+  return rows.length || error ? (
+    <section>
+      <h2>Rejected files</h2>
+      {error}
+      {rows.map((x) => (
+        <div key={x.id}>
+          <p>
+            {x.filename} · {x.reason}
+          </p>
+          <small className="break-all">SHA-256 · {x.digest}</small>
+          <button onClick={() => download(x)}>Download original bytes</button>
+        </div>
+      ))}
+    </section>
+  ) : null;
+}
+
+export function Append({ change, d }) {
+  const [asOf, setAsOf] = useState(() => new Date().toISOString().slice(0, 16));
+  return (
+    <section>
+      <h2>Append one source</h2>
+      <p>
+        Use the existing report cutoff. New rows are checked against all
+        sources. Conflicting identifiers go to quarantine.
+      </p>
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const body = new FormData(e.currentTarget);
+          const cutoff = new Date(body.get("as_of") + "Z").toISOString();
+          change(
+            "/append/" +
+              body.get("source") +
+              "?as_of=" +
+              encodeURIComponent(cutoff),
+            body,
+          );
+        }}
+      >
+        <select name="source" aria-label="Source">
+          <option>tracking</option>
+          <option>billing</option>
+          <option>erp</option>
+        </select>
+        <input
+          name="file"
+          type="file"
+          aria-label="Additional records"
+          accept=".csv,.json"
+          required
+        />
+        <label>
+          Analysis cutoff (UTC)
+          <input
+            name="as_of"
+            type="datetime-local"
+            value={asOf}
+            onChange={(e) => setAsOf(e.target.value)}
+            required
+          />
+        </label>
+        <button>Validate and append</button>
+      </form>
+      {d.changes?.map((x) => (
+        <small key={x.revision}>
+          r{x.revision} · {x.mode} · {usd(x.before_usd)} → {usd(x.after_usd)}
+        </small>
+      ))}
+    </section>
+  );
+}
