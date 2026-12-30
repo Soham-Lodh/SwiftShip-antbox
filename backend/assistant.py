@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import httpx
 from db import engine, scope, sql
 from service import current, dashboard
+from correspondence import guidance
 from insights import explain, wants_action
 from finance import BILL, SLA, STALL, CONFLICT
 
@@ -445,9 +446,12 @@ def compose(w, rev, case_id):
         ).scalar()
     if not case:
         raise ValueError("Unknown case")
-    fallback = dict(
-        text=case["detail"] + " " + case["action"], mode="Evidence template"
-    )
+    why, action = guidance(case)
+
+    def render(evidence):
+        return f"{why}\n\n{evidence}\n\nNext step: {action}"
+
+    fallback = dict(text=render(case["detail"]), mode="Evidence template")
     if not enabled() or not slots.acquire(False):
         return fallback
     try:
@@ -495,7 +499,7 @@ def compose(w, rev, case_id):
             pass
         return dict(
             mode="Gemini · constrained diagnosis",
-            text=content.format(evidence=case["detail"], owner=case["action"]),
+            text=render(content.format(evidence=case["detail"], owner=case["action"])),
         )
     except (ValueError, TypeError, KeyError, IndexError):
         return fallback

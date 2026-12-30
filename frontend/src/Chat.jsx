@@ -97,7 +97,16 @@ function Bubble({ turns, go, open, revision, close }) {
     </div>
   );
 }
-export default function Chat({ rev, go, open, dataset, panel, close }) {
+export default function Chat({
+  rev,
+  go,
+  open,
+  dataset,
+  panel,
+  close,
+  explanations,
+  queue,
+}) {
   const [turns, set] = useState(() => restore(dataset)),
     [pending, P] = useState(""),
     [error, E] = useState(""),
@@ -109,12 +118,29 @@ export default function Chat({ rev, go, open, dataset, panel, close }) {
   useEffect(() => {
     if (panel) input.current?.focus({ preventScroll: true });
   }, [panel]);
-  async function ask(question) {
+  useEffect(() => {
+    if (!explanations.length || pending || ctrl.current) return;
+    const next = explanations[0];
+    queue((list) => list.filter((entry) => entry !== next));
+    if (next.rev !== rev) {
+      E("Report changed. Select the case again.");
+      return;
+    }
+    ask(
+      "Explain " +
+        next.item.type.toLowerCase() +
+        " for " +
+        next.item.order +
+        " and what to do next.",
+      next.item,
+    );
+  }, [explanations, pending, rev]);
+  async function ask(question, item) {
     if (!question || ctrl.current) return;
     const c = new AbortController();
     ctrl.current = c;
     P(question);
-    L(question);
+    L({ question, item });
     E("");
     try {
       const history = turns
@@ -124,15 +150,30 @@ export default function Chat({ rev, go, open, dataset, panel, close }) {
           question: t.question,
           answer: t.answer.slice(0, 2000),
         }));
-      const result = revision
-        ? await api("/chat?" + rev, { question, history }, c.signal)
-        : {
-            answer:
-              "I’m SwiftShip’s operations assistant. Add ERP orders, tracking and billing exports, then validate and generate your report. I can explain its findings and show you the records behind them.",
-            revision: 0,
-            mode: "Import help",
-            cases: [],
-          };
+      let result;
+      if (item) {
+        const note = await api(
+          "/diagnosis/" + item.id + "?" + rev,
+          {},
+          c.signal,
+        );
+        result = {
+          answer: note.text,
+          mode: note.mode,
+          revision,
+          cases: [item],
+          source: "Reports",
+        };
+      } else
+        result = revision
+          ? await api("/chat?" + rev, { question, history }, c.signal)
+          : {
+              answer:
+                "I’m SwiftShip’s operations assistant. Add ERP orders, tracking and billing exports, then validate and generate your report. I can explain its findings and show you the records behind them.",
+              revision: 0,
+              mode: "Import help",
+              cases: [],
+            };
       if (c.signal.aborted) return;
       const next = [...turns, { ...result, id: crypto.randomUUID(), question }];
       set(next);
@@ -228,10 +269,15 @@ export default function Chat({ rev, go, open, dataset, panel, close }) {
           {error && (
             <div role="alert">
               {error}
-              <button className="row" onClick={() => ask(last)}>
-                <RotateCcw size={14} />
-                Retry
-              </button>
+              {last && (
+                <button
+                  className="row"
+                  onClick={() => ask(last.question, last.item)}
+                >
+                  <RotateCcw size={14} />
+                  Retry
+                </button>
+              )}
             </div>
           )}
           <ThreadPrimitive.ScrollToBottom
