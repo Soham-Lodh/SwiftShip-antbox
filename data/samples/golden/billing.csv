@@ -1,0 +1,2 @@
+order_id,carrier_code,invoice_id,amount,currency,invoice_date,transaction_type
+SS-0001,Northstar,SS-0001-B,210,USD,2026-12-06T00:00:00Z,CarrierCharge

@@ -1,0 +1,4 @@
+order_id,carrier_code,event_id,status,event_timestamp
+SS-0001,Northstar,SS-0001-E0,PickedUp,2026-12-02T04:00:00Z
+SS-0001,Northstar,SS-0001-E1,InTransit,2026-12-03T06:00:00Z
+SS-0001,Northstar,SS-0001-E2,Delivered,2026-12-05T18:00:00Z

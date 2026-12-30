@@ -1,0 +1,18 @@
+create schema if not exists extensions;
+create extension if not exists vector with schema extensions;
+create schema if not exists swiftship;
+revoke all on schema swiftship from public;
+set local search_path = swiftship, extensions, public;
+create table if not exists workspace(id uuid primary key, revision int not null default 0, fingerprint text, asof timestamptz, touched timestamptz default now());
+create table if not exists batches(id bigint generated always as identity primary key,w uuid references workspace on delete cascade,created timestamptz default now(), mode text, revision int, summary jsonb);
+create table if not exists files(w uuid references workspace on delete cascade, source text, digest text, body bytea,primary key(w,source));
+create table if not exists raw(w uuid references workspace on delete cascade, n int, source text, line int, payload jsonb not null, correction jsonb, primary key(w,n));
+create table if not exists canonical(w uuid,n int,source text, oid text, natural_key text, payload jsonb, primary key(w,source,natural_key), foreign key(w,n) references raw on delete cascade);
+create index if not exists by_order on canonical(w,oid);
+create table if not exists quarantine(w uuid,n int, reason text, primary key(w,n), foreign key(w,n) references raw on delete cascade);
+create table if not exists cases(w uuid references workspace on delete cascade,id text, oid text, payload jsonb, primary key(w,id));
+create table if not exists exposures(w uuid,id text, usd numeric(20,2) check(usd>=0), primary key(w,id),foreign key(w,id) references cases on delete cascade);
+create table if not exists reports(w uuid primary key references workspace on delete cascade, revision int, snapshot jsonb, pdf bytea);
+create table if not exists audit(seq bigint generated always as identity primary key,w uuid references workspace on delete cascade, at timestamptz default now(), entity text, action text, prior text,note text, revision int);
+create index if not exists by_workspace on audit(w,seq);
+create table if not exists knowledge(w uuid references workspace on delete cascade,id text, content text, model text, embedding vector(768), primary key(w,id));
