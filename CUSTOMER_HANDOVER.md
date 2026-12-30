@@ -23,7 +23,13 @@ Week 3: IT should arrange authenticated carrier feeds, agree expected update int
 
 Week 4: Run a controlled pilot using live business records, compare the results against Finance's records and review the agreed performance targets. The VP should decide whether to expand the rollout based on accuracy, operational reliability and demonstrated financial outcomes. The current system supports file uploads, simulated feeds, exception review and recovery tracking; live integrations and production controls still require customer access and implementation.
 
-## 3. Thirty-day performance measures
+## 3. Operational runbook
+
+**Carrier feed interruption:** If tracking updates stop arriving on time, the Operations lead should check the last successful import and identify the affected carrier and shipments. Missing updates do not necessarily mean that shipments have stopped moving. Within 30 minutes, Operations should contact the carrier, inform IT and request an alternative tracking export. Shipments nearing or exceeding their delivery deadlines should be prioritised. Do not confirm deliveries or approve disputed payments without proper evidence. Once tracking resumes, import the missing records, check for duplicates and review the affected orders, exceptions and financial impact. Close the incident only when tracking is working again and all outstanding issues have been resolved.
+
+**Quarantine backlog:** Operations should review rejected records daily. If more than 1% of incoming records are rejected or any record remains unresolved for more than one business day, inform IT and the relevant data provider. Check rejected records against their original source, correct verified errors and process them again using the Validate & replay option. Review the updated rejection count, exceptions and financial totals. If an entire file fails validation, request a corrected file and continue using the last valid report until the issue is resolved. Never guess or enter missing shipment details, financial amounts or identifiers without proper evidence.
+
+## 4. Thirty-day performance measures
 
 Finance should report verified recoveries in dollars each week, supported by credit notes and matching financial records. The sample establishes no verified cash recovery record actual amounts separately from identified exposure, approved disputes and projected savings. Measure progress towards the conditional $4,187.12 opportunity without counting unverified claims as realised savings.
 
