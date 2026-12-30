@@ -49,11 +49,12 @@ summary {
   margin-inline: auto;
 }
 .homebar {
-  position: absolute;
+  position: fixed;
   inset: 0 0 auto;
   z-index: 5;
   border-bottom: 1px solid rgb(255 255 255/0.14);
-  background: linear-gradient(#030804a8, transparent);
+  background: rgb(3 8 4 / 0.78);
+  backdrop-filter: blur(18px);
 }
 .homebar .frame,
 .endbar .frame {
