@@ -123,7 +123,7 @@ def general_answer(text):
         )
     if re.search(r"recovery|recovered|prevented|settlement", q):
         return _result(
-            "Recovery is money confirmed or claimed after an exception is investigated. SwiftShip separates operator-recorded outcomes from source-confirmed outcomes. A source-confirmed recovery must match a credited carrier credit for the disputed invoice, and one credit cannot be counted twice. A resolved case is not automatically counted as recovered cash.",
+            "Recovery is money confirmed or claimed after an exception is investigated. SwiftShip separates operator-recorded outcomes from source-confirmed outcomes and calculates the recovery rate from gross identified exposure before linked carrier credits. A source-confirmed recovery must match a credited carrier credit for the disputed invoice. Operator recoveries count separately unless their source ID links them to that credit; unlinked amounts are marked for reconciliation, never silently merged. A resolved case is not recovered cash, and an unpaid invoice is not a prevented expense.",
             "Guide · Recovery",
         )
     if re.search(r"erp|tracking|billing|three systems|data sources?|what is data", q):

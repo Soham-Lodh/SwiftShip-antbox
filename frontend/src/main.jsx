@@ -770,6 +770,61 @@ function Health({ d, change }) {
           </button>
         </div>
         <Stats stats={d.report.stats} />
+        {d.integration && (
+          <div className="overflow-x-auto">
+            <h3>Source feed status</h3>
+            <table>
+              <thead>
+                <tr>
+                  <th>Source</th>
+                  <th>Last successful import</th>
+                  <th>Expected frequency</th>
+                </tr>
+              </thead>
+              <tbody>
+                {d.integration.sources.map((s) => (
+                  <tr key={s.source}>
+                    <td>{s.source}</td>
+                    <td>{s.last_import || "—"}</td>
+                    <td>{s.expected_hours} h</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <h3>Carrier feed freshness</h3>
+            <p>
+              {d.integration.outages
+                ? d.integration.outages + " carrier feed(s) in outage"
+                : "No carrier feed outages detected."}
+            </p>
+            <table>
+              <thead>
+                <tr>
+                  <th>Carrier</th>
+                  <th>Source</th>
+                  <th>Latest record</th>
+                  <th>Age (h)</th>
+                  <th>Expected (h)</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {d.integration.carriers.flatMap((carrier) =>
+                  carrier.feeds.map((f) => (
+                    <tr key={carrier.name + f.source}>
+                      <td>{carrier.name}</td>
+                      <td>{f.source}</td>
+                      <td>{f.latest || "—"}</td>
+                      <td>{f.age_hours == null ? "—" : f.age_hours}</td>
+                      <td>{f.expected_hours}</td>
+                      <td>{f.status}</td>
+                    </tr>
+                  )),
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
         <small>
           {d.batches[0]
             ? "Last batch: " +

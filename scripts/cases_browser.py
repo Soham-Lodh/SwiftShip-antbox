@@ -14,7 +14,7 @@ with sync_playwright() as p:
     page = ctx.new_page()
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    page.set_default_timeout(8000)
+    page.set_default_timeout(int(os.getenv("BROWSER_TIMEOUT_MS", "8000")))
     ctx.route(
         "https://mail.google.com/**",
         lambda route: route.fulfill(

@@ -21,7 +21,13 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("DATABASE_URL", "postgresql://postgres:ci_only@localhost:5432/postgres")
 
 from app.domain.finance import BILL, CONFLICT, SLA, STALL, reconcile, summary  # noqa: E402
-from app.domain.ledger import remaining_balance, validate_source  # noqa: E402
+from app.domain.ledger import (  # noqa: E402
+    csv_cell,
+    effective_recovery,
+    metrics,
+    remaining_balance,
+    validate_source,
+)
 from app.ai.general import general_answer, guardrail, profane  # noqa: E402
 from app.ai.assistant import answer as copilot  # noqa: E402
 from app.data.ingest import ASOF, DATA, parse, schema, stage  # noqa: E402
@@ -135,15 +141,80 @@ def run():
     entries = [
         {"kind": "Recovered", "amount": "40.00", "verification": "Operator recorded"}
     ]
+    linked = [dict(entries[0], source_id="CN-1")]
+    confirmed = [
+        {"kind": "Recovered", "amount": "40.00", "verification": "Source confirmed", "source_id": "CN-1"}
+    ]
     checks.append(
         check(
             "credit and recovery not counted twice",
-            remaining_balance(applied, entries) == "60.00"
-            and remaining_balance(
-                applied,
-                [{"kind": "Recovered", "amount": "40.00", "verification": "Source confirmed", "source_id": "CN-1"}],
-            )
-            == "60.00",
+            remaining_balance(applied, linked) == "60.00"
+            and remaining_balance(applied, confirmed) == "60.00"
+            and effective_recovery(applied, confirmed) == "40.00",
+        )
+    )
+    checks.append(
+        check(
+            "unlinked operator recovery requires reconciliation",
+            remaining_balance(applied, entries) == "20.00"
+            and effective_recovery(applied, entries) == "80.00",
+        )
+    )
+    checks.append(
+        check(
+            "recovery rate uses gross identified exposure",
+            metrics(
+                [
+                    {
+                        "impact": "20.00",
+                        "credit": "80.00",
+                        "gross_impact": "100.00",
+                        "recovered": "80.00",
+                        "operator_recovered": "0.00",
+                        "source_confirmed_recovery": "80.00",
+                        "prevented": "0.00",
+                        "remaining": "0.00",
+                        "unlinked_operator": "0.00",
+                        "needs_reconciliation": False,
+                        "approved": False,
+                        "payment": "Paid",
+                        "type": BILL,
+                    }
+                ]
+            )["rate"]
+            == "80.00"
+        )
+    )
+    settled_rows = deepcopy(golden)
+    golden_bill = next(row for source, row in settled_rows if source == "billing")
+    settled_rows.append(
+        (
+            "billing",
+            dict(
+                golden_bill,
+                invoice_id="CN-G",
+                transaction_type="CarrierCredit",
+                payment_status="Credited",
+                related_invoice_id=golden_bill["invoice_id"],
+                usd="60.00",
+            ),
+        )
+    )
+    settled_cases, settled_orders = reconcile(settled_rows, ASOF, set())
+    settled = [
+        item
+        for item in settled_cases
+        if item["type"] == BILL and item["invoice"] == golden_bill["invoice_id"]
+    ]
+    settled_report = summary(settled_cases, settled_orders, {})
+    checks.append(
+        check(
+            "fully recovered exceptions remain in history",
+            len(settled) == 1
+            and settled[0]["impact"] == "0.00"
+            and settled[0]["gross_impact"] == "60.00"
+            and settled_report["billing"] == "0.00"
+            and settled_report["total"] == "100.00",
         )
     )
     credit = {
@@ -159,7 +230,16 @@ def run():
             validate_source({"invoice": "INV-1"}, "Recovered", D("40.00"), "CN-1", credit)
             and _rejects(lambda: validate_source({"invoice": "INV-1"}, "Recovered", D("30.00"), "CN-1", credit))
             and _rejects(lambda: validate_source({"invoice": "INV-2"}, "Recovered", D("40.00"), "CN-1", credit))
-            and _rejects(lambda: validate_source({"invoice": "INV-1"}, "Recovered", D("40.00"), "CN-1", credit, D("40.00"))),
+            and _rejects(lambda: validate_source({"invoice": "INV-1"}, "Recovered", D("40.00"), "CN-1", credit, D("40.00")))
+            and _rejects(lambda: validate_source({"invoice": "INV-1"}, "Prevented", D("10.00"), "INV-1", dict(credit, transaction_type="CarrierCharge", payment_status="Unpaid"))),
+        )
+    )
+    checks.append(
+        check(
+            "CSV formula prefixes are sanitized",
+            csv_cell("=SUM(A1)") == "'=SUM(A1)"
+            and csv_cell("-1") == "'-1"
+            and csv_cell("normal") == "normal",
         )
     )
 
@@ -183,8 +263,26 @@ def run():
             "cutoff move recalculates and can be re-evaluated",
             "moved =" in service
             and "append and not moved" in service
+            and "if applied:" in service
+            and 'mode = "Re-evaluation"' in service
+            and "append = None" in service
             and "/api/reevaluate" in api
             and "stamp(as_of) if as_of" in api,
+        )
+    )
+    checks.append(
+        check(
+            "replacement datasets allow independent historical cutoffs",
+            "at < base_at and not files" in service
+            and "cannot move backwards within a dataset" in service,
+        )
+    )
+    checks.append(
+        check(
+            "CSV export validates revision and empty workspaces",
+            "Import records before exporting" in api
+            and "ledger.csv_cell" in api
+            and "active = current(c, w, revision)" in api,
         )
     )
     checks.append(
@@ -215,6 +313,18 @@ def run():
             and "Export CSV" in main_jsx
             and "Integration health" in main_jsx
             and 'path.startsWith("/export/")' in (FRONTEND / "src" / "lib" / "api.js").read_text(),
+        )
+    )
+    checks.append(
+        check(
+            "integration monitoring includes freshness and outages",
+            "def integration_health" in service
+            and "last_import" in service
+            and "expected_hours" in service
+            and "outage" in service
+            and "integration=integration_health" in service
+            and "Carrier feed freshness" in main_jsx
+            and "Last successful import" in main_jsx,
         )
     )
 

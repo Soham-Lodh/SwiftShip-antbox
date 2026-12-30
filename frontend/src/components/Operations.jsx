@@ -49,26 +49,35 @@ export function Recovery({ r, cases, revision, filters = {} }) {
         <h2>Recovery ledger</h2>
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
           {[
-            "identified",
-            "approved",
-            "disputed",
-            "recovered",
-            "operator_recorded",
-            "source_confirmed",
-            "prevented",
-            "remaining",
-          ].map((k) => (
+            ["identified", "Identified (net)"],
+            ["gross_identified", "Gross identified"],
+            ["approved", "Approved"],
+            ["disputed", "Disputed"],
+            ["recovered", "Recovered"],
+            ["operator_recorded", "Operator recorded"],
+            ["source_confirmed", "Source confirmed"],
+            ["prevented", "Prevented"],
+            ["remaining", "Remaining"],
+          ].map(([k, label]) => (
             <div key={k}>
-              <small className="capitalize">{k}</small>
+              <small>{label}</small>
               <b className="text-xl tabular-nums">{usd(m[k])}</b>
             </div>
           ))}
         </div>
         <p>
-          Recovered · {m.rate == null ? "N/A" : m.rate + "%"} of identified
-          exposure. Approval and dispute figures can overlap. Closing a case
-          does not count as recovery.
+          Recovered · {m.rate == null ? "N/A" : m.rate + "%"} of gross
+          identified exposure before linked carrier credits. Outstanding
+          exposure is {usd(m.outstanding)}. Approval and dispute figures can
+          overlap. Closing a case does not count as recovery.
         </p>
+        {m.needs_reconciliation > 0 && (
+          <p role="alert">
+            {m.needs_reconciliation} case(s) need reconciliation: operator
+            recovery of {usd(m.unlinked_operator)} is not linked to a carrier
+            credit by source ID.
+          </p>
+        )}
         <small>Billing exposure by payment status</small>
         <div className="row">
           {Object.entries(m.payments).map(([p, v]) => (
@@ -226,8 +235,7 @@ export function Investigation({ x, change, busy }) {
                   <>
                     {(x.type !== "Billing overcharge" ||
                       x.payment === "Paid") && <option>Recovered</option>}
-                    {(x.type !== "Billing overcharge" ||
-                      ["Unpaid", "Pending"].includes(x.payment)) && (
+                    {x.type !== "Billing overcharge" && (
                       <option>Prevented</option>
                     )}
                   </>
@@ -236,9 +244,13 @@ export function Investigation({ x, change, busy }) {
             </label>
             <label>
               Verification
-              <select name="verification" defaultValue="Operator recorded">
+              <select
+                name="verification"
+                key={kind}
+                defaultValue="Operator recorded"
+              >
                 <option>Operator recorded</option>
-                <option>Source confirmed</option>
+                {kind === "Recovered" && <option>Source confirmed</option>}
               </select>
             </label>
             {cash && (
@@ -258,7 +270,7 @@ export function Investigation({ x, change, busy }) {
               Source record ID
               <input
                 name="source_id"
-                placeholder="Required for source-confirmed"
+                placeholder="Credit ID to link (optional)"
               />
             </label>
             <label>

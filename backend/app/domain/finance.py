@@ -58,6 +58,7 @@ def reconcile(records, at, conflicts):
             duplicate=False,
             case_key=None,
             credit_ids=None,
+            gross=None,
         ):
             inv = b or next(
                 (x for x in bills if x["transaction_type"] == "CarrierCharge"), None
@@ -106,10 +107,17 @@ def reconcile(records, at, conflicts):
                     c["invoice_id"] for c in (credit_ids or [])
                 )
                 if amount is not None:
-                    item["gross_impact"] = cents(D(amount) + credit)
-                item["email"] = (
-                    f"Subject: Review invoice {b['invoice_id']} for {oid}\n\nHello {carrier} billing team,\n\nWe received {invoiced}. {why}. Please review the USD {item['impact']} in dispute and send a corrected statement or supporting evidence within two business days.\n\nSwiftShip Finance"
-                )
+                    item["gross_impact"] = cents(
+                        gross if gross is not None else D(amount) + credit
+                    )
+                if D(amount or 0) == 0:
+                    item["email"] = (
+                        f"Subject: Credit confirmed for invoice {b['invoice_id']} ({oid})\n\nHello {carrier} billing team,\n\nWe received {invoiced}. {why}. No balance remains in dispute for this overcharge. Please keep this credit reference with the corrected statement.\n\nSwiftShip Finance"
+                    )
+                else:
+                    item["email"] = (
+                        f"Subject: Review invoice {b['invoice_id']} for {oid}\n\nHello {carrier} billing team,\n\nWe received {invoiced}. {why}. Please review the USD {item['impact']} in dispute and send a corrected statement or supporting evidence within two business days.\n\nSwiftShip Finance"
+                    )
             if kind in (SLA, STALL):
                 item["email"] = (
                     f"Subject: Shipment update for {oid}\n\nHello {erp['customer_name']},\n\nYour promised delivery time is {promise}. {why.split(' | ')[0]}. We will review the tracking history with {carrier} and follow up within one business day.\n\nSwiftShip Operations"
@@ -208,16 +216,15 @@ def reconcile(records, at, conflicts):
             net = D(b["usd"]) - credit
             note = f" after USD {credit} credit" if credit else ""
             if cancelled or i:
+                label = (
+                    "Cancelled shipment billed"
+                    if cancelled
+                    else "Additional freight bill after " + freight[0]["invoice_id"]
+                )
                 if net:
                     issue(
                         BILL,
-                        (
-                            "Cancelled shipment billed"
-                            if cancelled
-                            else "Additional freight bill after "
-                            + freight[0]["invoice_id"]
-                        )
-                        + note,
+                        label + note,
                         net,
                         b,
                         credit=credit,
@@ -225,19 +232,47 @@ def reconcile(records, at, conflicts):
                         case_key=["invoice", b.get("carrier_code"), b["invoice_id"], b["transaction_type"]],
                         credit_ids=credit_rows[b["invoice_id"]],
                     )
+                elif credit > 0:
+                    issue(
+                        BILL,
+                        label + f" fully offset by USD {credit} credit",
+                        D(0),
+                        b,
+                        credit=credit,
+                        duplicate=bool(i and not cancelled),
+                        case_key=["invoice", b.get("carrier_code"), b["invoice_id"], b["transaction_type"]],
+                        credit_ids=credit_rows[b["invoice_id"]],
+                        gross=D(b["usd"]),
+                    )
             elif rate is None:
                 issue(CONFLICT, "Missing contracted rate", b=b)
-            elif net - D(rate) > D(rule["tolerance"]):
-                issue(
-                    BILL,
-                    f"Freight exceeds USD {rate} contract by more than USD {rule['tolerance']}"
-                    + note,
-                    net - D(rate),
-                    b,
-                    credit=credit,
-                    case_key=["invoice", b.get("carrier_code"), b["invoice_id"], b["transaction_type"]],
-                    credit_ids=credit_rows[b["invoice_id"]],
-                )
+            else:
+                gross_over = D(b["usd"]) - D(rate)
+                if net - D(rate) > D(rule["tolerance"]):
+                    issue(
+                        BILL,
+                        f"Freight exceeds USD {rate} contract by more than USD {rule['tolerance']}"
+                        + note,
+                        net - D(rate),
+                        b,
+                        credit=credit,
+                        case_key=["invoice", b.get("carrier_code"), b["invoice_id"], b["transaction_type"]],
+                        credit_ids=credit_rows[b["invoice_id"]],
+                        gross=gross_over,
+                    )
+                elif credit > 0 and gross_over > D(rule["tolerance"]):
+                    # Keep a fully recovered overcharge in the ledger so its
+                    # recovery remains in historical statistics.
+                    issue(
+                        BILL,
+                        f"Overcharge of USD {cents(gross_over)} resolved by USD {credit} carrier credit",
+                        D(0),
+                        b,
+                        credit=credit,
+                        case_key=["invoice", b.get("carrier_code"), b["invoice_id"], b["transaction_type"]],
+                        credit_ids=credit_rows[b["invoice_id"]],
+                        gross=gross_over,
+                    )
         delivered = next((e for e in track if e["status"] == "Delivered"), None)
         if cancelled:
             orders.append(

@@ -5,7 +5,7 @@ from app.services.correspondence import draft_for
 from app.domain.finance import reconcile, summary, pdf
 from app.core.db import sql, text
 from fastapi import HTTPException
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 
@@ -57,6 +57,87 @@ def log(c, w, rev, entity, action, prior, note):
     )
 
 
+EXPECTED_FEED_HOURS = {"erp": 24, "tracking": 24, "billing": 168}
+
+
+def integration_health(c, w, asof, batches):
+    last = {}
+    for b in batches:
+        mode = b.get("mode") or ""
+        name = mode[7:] if mode.startswith("Append ") else None
+        targets = schema if mode in ("Import", "Dirty feed") else [name] if name in schema else []
+        for s in targets:
+            if s not in last:
+                last[s] = b.get("created")
+    sources = [
+        dict(
+            source=s,
+            last_import=last.get(s),
+            expected_hours=EXPECTED_FEED_HOURS[s],
+        )
+        for s in schema
+    ]
+    latest = {}
+    for r in sql(
+        c,
+        """select source, payload->>'carrier_code' as carrier,
+                  max(case source
+                        when 'tracking' then payload->>'event_timestamp'
+                        when 'billing' then payload->>'invoice_date'
+                        else payload->>'created_at' end) as latest
+           from canonical where w=:w
+           group by source, payload->>'carrier_code'""",
+        w=w,
+    ).mappings():
+        latest.setdefault(r["carrier"], {})[r["source"]] = r["latest"]
+    now = asof if isinstance(asof, datetime) else datetime.fromisoformat(asof)
+    carriers = []
+    for carrier in sorted(latest):
+        feeds = []
+        for source in schema:
+            value = latest[carrier].get(source)
+            expected = EXPECTED_FEED_HOURS[source]
+            age = None
+            if value:
+                try:
+                    age = max(
+                        0.0,
+                        (now - datetime.fromisoformat(value)).total_seconds() / 3600,
+                    )
+                except (TypeError, ValueError):
+                    age = None
+            if age is None:
+                status = "outage" if source == "tracking" else "no data"
+            elif age <= expected:
+                status = "current"
+            elif age <= expected * 3:
+                status = "delayed"
+            else:
+                status = "outage"
+            feeds.append(
+                dict(
+                    source=source,
+                    latest=value,
+                    age_hours=None if age is None else round(age, 1),
+                    expected_hours=expected,
+                    status=status,
+                )
+            )
+        carriers.append(
+            dict(
+                name=carrier,
+                outage=any(f["status"] == "outage" for f in feeds),
+                feeds=feeds,
+            )
+        )
+    return dict(
+        expected_hours=EXPECTED_FEED_HOURS,
+        sources=sources,
+        carriers=carriers,
+        outages=sum(1 for x in carriers if x["outage"]),
+    )
+
+
 def publish(
     c,
     w,
@@ -76,8 +157,10 @@ def publish(
         at = base_at
     else:
         at = stamp(at)
-        if old.revision and at < base_at:
-            raise ValueError("Analysis time cannot move backwards")
+        # A full replacement starts an independent dataset, so its historical
+        # cutoff may move before the replaced dataset's cutoff.
+        if old.revision and at < base_at and not files:
+            raise ValueError("Analysis time cannot move backwards within a dataset")
     moved = bool(old.revision) and at != base_at
     progress("Reading source files")
     raw = []
@@ -111,24 +194,32 @@ def publish(
         if append:
             source, items = append
             batch = digest(items)
-            if sql(
+            applied = sql(
                 c,
                 "select 1 from source_batches where w=:w and source=:s and digest=:d",
                 w=w,
                 s=source,
                 d=batch,
-            ).scalar():
-                return dict(message="Batch already applied", revision=rev)
-            mode = "Append " + source
-            raw.extend((source, i, row) for i, row in enumerate(items, 1))
-            sql(
-                c,
-                "insert into source_batches values(:w,:s,:d,:r)",
-                w=w,
-                s=source,
-                d=batch,
-                r=rev + 1,
-            )
+            ).scalar()
+            if applied:
+                if not moved:
+                    return dict(message="Batch already applied", revision=rev)
+                # The records are already stored, but the later cutoff must
+                # still recalculate SLA and stalled shipment outcomes.
+                mode = "Re-evaluation"
+                append = None
+                reevaluate = True
+            else:
+                mode = "Append " + source
+                raw.extend((source, i, row) for i, row in enumerate(items, 1))
+                sql(
+                    c,
+                    "insert into source_batches values(:w,:s,:d,:r)",
+                    w=w,
+                    s=source,
+                    d=batch,
+                    r=rev + 1,
+                )
         elif simulate:
             mode = "Dirty feed"
             order = f"FEED-{rev}"
@@ -377,6 +468,11 @@ def dashboard(c, w, carrier="", tier="", kind=""):
             ],
         ),
     )
+    batches = read(
+        c,
+        w,
+        "select created,mode,revision,summary from batches where w=:w order by id desc limit 10",
+    )
     return dict(
         changes=read(
             c,
@@ -395,9 +491,6 @@ def dashboard(c, w, carrier="", tier="", kind=""):
             w,
             "select n,source,line,payload,reason from quarantine join raw using(w,n) where w=:w order by n",
         ),
-        batches=read(
-            c,
-            w,
-            "select created,mode,revision,summary from batches where w=:w order by id desc limit 10",
-        ),
+        batches=batches,
+        integration=integration_health(c, w, x.asof, batches),
     )

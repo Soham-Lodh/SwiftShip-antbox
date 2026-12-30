@@ -6,7 +6,7 @@ with sync_playwright() as p:
     b = p.chromium.launch(executable_path=os.getenv("CHROME"))
     context = b.new_context(viewport={"width": 1380, "height": 940})
     page = context.new_page()
-    page.set_default_timeout(7000)
+    page.set_default_timeout(int(os.getenv("BROWSER_TIMEOUT_MS", "7000")))
     errors = []
     page.on("pageerror", lambda e: (print(e), errors.append(str(e))))
     page.goto(os.getenv("APP_URL", "http://localhost:5173"))

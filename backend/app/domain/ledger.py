@@ -21,18 +21,41 @@ class Entry(BaseModel):
     source_id: Optional[str] = Field(default=None, max_length=120)
 
 
+def csv_cell(value):
+    """Protect CSV exports from spreadsheet formula prefixes."""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
 def _is_source(entry):
     return entry.get("verification") == "Source confirmed"
 
 
+def _gross(case):
+    """Original identified exposure before linked carrier credits."""
+    gross = case.get("gross_impact")
+    if gross is not None:
+        return D(gross)
+    return D(case.get("impact") or 0) + D(case.get("credit") or 0)
+
+
 def _breakdown(case, entries):
     credited = D(case.get("credit") or 0)
-    credit_ids = set(case.get("credit_ids") or [])
+    credit_ids = {x for x in (case.get("credit_ids") or []) if x}
     recovered = [e for e in entries if e.get("kind") == "Recovered"]
     operator = sum(
         (D(e.get("amount") or 0) for e in recovered if not _is_source(e)), D(0)
     )
     source = sum((D(e.get("amount") or 0) for e in recovered if _is_source(e)), D(0))
+    linked_operator = sum(
+        (
+            D(e.get("amount") or 0)
+            for e in recovered
+            if not _is_source(e) and e.get("source_id") in credit_ids
+        ),
+        D(0),
+    )
+    unlinked_operator = max(D(0), operator - linked_operator)
     confirmed_credits = min(
         credited,
         sum(
@@ -44,33 +67,45 @@ def _breakdown(case, entries):
             D(0),
         ),
     )
-    extra_operator = max(D(0), operator - credited)
     extra_source = max(D(0), source - confirmed_credits)
     prevented = sum(
         (D(e.get("amount") or 0) for e in entries if e.get("kind") == "Prevented"),
         D(0),
     )
-    return operator, source, credited, extra_operator, extra_source, prevented
+    return dict(
+        operator=operator,
+        source=source,
+        credited=credited,
+        linked_operator=linked_operator,
+        unlinked_operator=unlinked_operator,
+        confirmed_credits=confirmed_credits,
+        extra_operator=unlinked_operator,
+        extra_source=extra_source,
+        prevented=prevented,
+        needs_reconciliation=bool(credited > 0 and unlinked_operator > 0),
+    )
 
 
 def remaining_balance(case, entries):
     """Subtract applied credits once, then distinct recoveries and prevention.
 
     Finance already removes linked carrier credits from the case impact. An
-    operator-recorded recovery can describe the same credit, so only the part
-    not covered by those applied credits reduces the balance again.
+    operator-recorded recovery only overlaps a credit when its source_id links
+    to that credit. Unlinked operator amounts stay separate and are flagged for
+    reconciliation instead of being silently merged.
     """
     impact = D(case.get("impact") or 0)
-    _, _, _, extra_operator, extra_source, prevented = _breakdown(case, entries)
-    return cents(max(D(0), impact - extra_operator - extra_source - prevented))
+    b = _breakdown(case, entries)
+    return cents(max(D(0), impact - b["extra_operator"] - b["extra_source"] - b["prevented"]))
 
 
 def effective_recovery(case, entries):
     """Return distinct recovered cash, without counting one credit twice."""
-    credited = D(case.get("credit") or 0)
-    gross = D(case.get("impact") or 0) + credited
-    _, _, credited, extra_operator, extra_source, _ = _breakdown(case, entries)
-    return cents(min(gross, credited + extra_operator + extra_source))
+    b = _breakdown(case, entries)
+    gross = _gross(case)
+    return cents(
+        min(gross, b["credited"] + b["extra_operator"] + b["extra_source"])
+    )
 
 
 def validate_source(case, kind, amount, source_id, record, consumed=D(0)):
@@ -83,31 +118,25 @@ def validate_source(case, kind, amount, source_id, record, consumed=D(0)):
         "Source record does not match the supplied ID",
     )
     invoice = case.get("invoice")
-    if kind == "Recovered":
-        require(
-            record.get("transaction_type") == "CarrierCredit",
-            "Source record must be a carrier credit",
+    if kind == "Prevented":
+        raise ValueError(
+            "Billing records prove credits, not avoided charges. Unpaid status is not prevention."
         )
-        require(
-            record.get("payment_status") == "Credited",
-            "Source credit is not marked as credited",
-        )
-        require(
-            not invoice or record.get("related_invoice_id") == invoice,
-            "Credit does not belong to the disputed invoice",
-        )
-        credit = D(record.get("usd") or 0)
-        require(D(amount) == credit, "Credit amount does not match the recorded recovery")
-        require(consumed + D(amount) <= credit, "Source credit was already consumed")
-    else:
-        require(
-            not invoice or record.get("invoice_id") == invoice,
-            "Source record does not match the disputed invoice",
-        )
-        require(
-            record.get("payment_status") in ("Unpaid", "Pending"),
-            "Source record is not unpaid",
-        )
+    require(
+        record.get("transaction_type") == "CarrierCredit",
+        "Source record must be a carrier credit",
+    )
+    require(
+        record.get("payment_status") == "Credited",
+        "Source credit is not marked as credited",
+    )
+    require(
+        not invoice or record.get("related_invoice_id") == invoice,
+        "Credit does not belong to the disputed invoice",
+    )
+    credit = D(record.get("usd") or 0)
+    require(D(amount) == credit, "Credit amount does not match the recorded recovery")
+    require(consumed + D(amount) <= credit, "Source credit was already consumed")
     return True
 
 
@@ -140,8 +169,17 @@ def record(c, w, rev, entity, item):
         )
     if item.kind in ("Recovered", "Prevented"):
         outstanding = D(remaining_balance(row, entries))
+        limit = outstanding
+        # A credit-linked outcome confirms an already applied credit. It does
+        # not reduce the remaining balance again, so cap it by the credit.
+        if (
+            item.kind == "Recovered"
+            and source_id
+            and source_id in (row.get("credit_ids") or [])
+        ):
+            limit = max(limit, D(row.get("credit") or 0))
         require(
-            0 < item.amount <= outstanding,
+            0 < item.amount <= limit,
             "Amount exceeds outstanding exposure or is zero",
         )
         verified = next(
@@ -157,8 +195,11 @@ def record(c, w, rev, entity, item):
         )
         if row["type"] == BILL:
             require(
-                payment
-                in (["Paid"] if item.kind == "Recovered" else ["Unpaid", "Pending"]),
+                item.kind != "Prevented",
+                "An unpaid invoice is not a prevented expense. Verify payment or record a carrier credit.",
+            )
+            require(
+                payment == "Paid",
                 "Verify invoice payment status before recording this outcome",
             )
     if item.verification == "Source confirmed":
@@ -225,21 +266,21 @@ def enrich(c, w, cases, audit):
         )
         if status:
             x["payment"] = "Paid" if status == "Payment verified" else "Unpaid"
-        operator, source, _, _, _, _ = _breakdown(x, x["entries"])
-        x["operator_recovered"] = cents(operator)
-        x["source_confirmed_recovery"] = cents(source)
+        b = _breakdown(x, x["entries"])
+        credits = D(x.get("credit") or 0)
+        gross = _gross(x)
+        x["gross_impact"] = cents(gross)
+        x["operator_recovered"] = cents(b["extra_operator"])
+        x["source_confirmed_recovery"] = cents(min(gross, credits + b["extra_source"]))
+        x["unlinked_operator"] = cents(b["unlinked_operator"])
+        x["needs_reconciliation"] = b["needs_reconciliation"]
         x["recovered"] = effective_recovery(x, x["entries"])
-        x["prevented"] = cents(
-            sum(
-                (D(e["amount"]) for e in x["entries"] if e["kind"] == "Prevented"),
-                D(0),
-            )
-        )
+        x["prevented"] = cents(b["prevented"])
         x["remaining"] = remaining_balance(x, x["entries"])
         cash = [e for e in x["entries"] if e["kind"] in ("Recovered", "Prevented")]
         x["recovery_status"] = (
             "Source-confirmed"
-            if any(_is_source(e) for e in cash)
+            if any(_is_source(e) for e in cash) or credits > 0
             else "Operator-recorded"
             if cash
             else "Not recorded"
@@ -247,14 +288,17 @@ def enrich(c, w, cases, audit):
 
 
 def total(rows, key="impact"):
-    return sum((D(x[key] or 0) for x in rows), D(0))
+    return sum((D(x.get(key) or 0) for x in rows), D(0))
 
 
 def metrics(rows):
     amount = total(rows)
+    gross = sum((_gross(x) for x in rows), D(0))
     recovered = total(rows, "recovered")
+    outstanding = total(rows, "remaining")
     return dict(
         identified=cents(amount),
+        gross_identified=cents(gross),
         approved=cents(total(x for x in rows if x["approved"])),
         disputed=cents(
             total(x for x in rows if x.get("payment") == "Disputed"),
@@ -263,8 +307,11 @@ def metrics(rows):
         operator_recorded=cents(total(rows, "operator_recovered")),
         source_confirmed=cents(total(rows, "source_confirmed_recovery")),
         prevented=cents(total(rows, "prevented")),
-        remaining=cents(total(rows, "remaining")),
-        rate=cents(100 * recovered / amount) if amount else None,
+        remaining=cents(outstanding),
+        outstanding=cents(outstanding),
+        rate=cents(100 * recovered / gross) if gross else None,
+        needs_reconciliation=sum(bool(x.get("needs_reconciliation")) for x in rows),
+        unlinked_operator=cents(total(rows, "unlinked_operator")),
         payments={
             p: cents(
                 total(

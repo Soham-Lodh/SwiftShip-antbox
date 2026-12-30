@@ -273,7 +273,12 @@ def export_cases(
     c=DB,
 ):
     sql(c, "set transaction isolation level repeatable read")
+    active = current(c, w, revision)
+    if not active.revision:
+        raise HTTPException(409, "Import records before exporting")
     data = dashboard(c, w, carrier, tier, kind)
+    if not data.get("report"):
+        raise HTTPException(409, "Import records before exporting")
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(
@@ -293,16 +298,16 @@ def export_cases(
     for x in data["cases"]:
         writer.writerow(
             [
-                x["order"],
-                x["type"],
-                x["carrier"],
-                x["tier"],
+                ledger.csv_cell(x["order"]),
+                ledger.csv_cell(x["type"]),
+                ledger.csv_cell(x["carrier"]),
+                ledger.csv_cell(x["tier"]),
                 x["impact"] if x["impact"] is not None else "",
-                x["state"],
-                x.get("payment", "Unknown"),
+                ledger.csv_cell(x["state"]),
+                ledger.csv_cell(x.get("payment", "Unknown")),
                 x.get("remaining", ""),
-                x.get("invoice") or "",
-                x["detail"],
+                ledger.csv_cell(x.get("invoice") or ""),
+                ledger.csv_cell(x["detail"]),
             ]
         )
     return Response(

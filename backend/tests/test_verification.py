@@ -82,13 +82,25 @@ def test_general_copilot_guardrails():
 
 def test_recovery_accounting_helpers():
     from decimal import Decimal as D
-    from app.domain.ledger import remaining_balance, validate_source
+    from app.domain.ledger import (
+        csv_cell,
+        effective_recovery,
+        metrics,
+        remaining_balance,
+        validate_source,
+    )
 
     case = {"impact": "60.00", "credit": "40.00", "credit_ids": ["CN-1"]}
     assert remaining_balance(case, []) == "60.00"
-    assert remaining_balance(
-        case, [{"kind": "Recovered", "amount": "40.00", "verification": "Operator recorded"}]
-    ) == "60.00"
+    unlinked = [
+        {"kind": "Recovered", "amount": "40.00", "verification": "Operator recorded"}
+    ]
+    # Unlinked operator recovery is not assumed to overlap the carrier credit.
+    assert remaining_balance(case, unlinked) == "20.00"
+    assert effective_recovery(case, unlinked) == "80.00"
+    linked = [dict(unlinked[0], source_id="CN-1")]
+    assert remaining_balance(case, linked) == "60.00"
+    assert effective_recovery(case, linked) == "40.00"
     assert remaining_balance(
         case,
         [{"kind": "Recovered", "amount": "40.00", "verification": "Source confirmed", "source_id": "CN-1"}],
@@ -96,6 +108,28 @@ def test_recovery_accounting_helpers():
     assert remaining_balance(
         case, [{"kind": "Prevented", "amount": "10.00"}]
     ) == "50.00"
+    row = {
+        "impact": "20.00",
+        "credit": "80.00",
+        "gross_impact": "100.00",
+        "recovered": "80.00",
+        "operator_recovered": "0.00",
+        "source_confirmed_recovery": "80.00",
+        "prevented": "0.00",
+        "remaining": "0.00",
+        "unlinked_operator": "0.00",
+        "needs_reconciliation": False,
+        "approved": False,
+        "payment": "Paid",
+        "type": BILL,
+    }
+    assert metrics([row])["rate"] == "80.00"
+    assert metrics([row])["gross_identified"] == "100.00"
+    settled = dict(row, impact="0.00", recovered="100.00", remaining="0.00")
+    assert metrics([settled])["rate"] == "100.00"
+    assert csv_cell("=SUM(A1)") == "'=SUM(A1)"
+    assert csv_cell("-1") == "'-1"
+    assert csv_cell("normal") == "normal"
     credit = {
         "invoice_id": "CN-1",
         "related_invoice_id": "INV-1",
@@ -109,9 +143,36 @@ def test_recovery_accounting_helpers():
         lambda: validate_source({"invoice": "INV-1"}, "Recovered", D("30.00"), "CN-1", credit),
         lambda: validate_source({"invoice": "INV-1"}, "Recovered", D("40.00"), "CN-1", credit, D("40.00")),
         lambda: validate_source({"invoice": "INV-1"}, "Recovered", D("40.00"), "CN-1", dict(credit, transaction_type="CarrierCharge")),
+        lambda: validate_source({"invoice": "INV-1"}, "Prevented", D("10.00"), "INV-1", dict(credit, transaction_type="CarrierCharge", payment_status="Unpaid")),
     ]:
         with pytest.raises(ValueError):
             bad()
+
+
+def test_fully_credited_overcharge_is_preserved():
+    rows = fixture()
+    bill = next(x for s, x in rows if s == "billing")
+    rows.append(
+        (
+            "billing",
+            dict(
+                bill,
+                invoice_id="CN-G",
+                transaction_type="CarrierCredit",
+                payment_status="Credited",
+                related_invoice_id=bill["invoice_id"],
+                usd="60.00",
+            ),
+        )
+    )
+    report, cases = calc(rows)
+    settled = [
+        x for x in cases if x["type"] == BILL and x["invoice"] == bill["invoice_id"]
+    ]
+    assert len(settled) == 1
+    assert settled[0]["impact"] == "0.00"
+    assert settled[0]["credit"] == "60.00" and settled[0]["gross_impact"] == "60.00"
+    assert report["billing"] == "0.00" and report["total"] == "100.00"
 
 
 @pytest.mark.skipif(os.getenv("RUN_DB_TESTS") != "1", reason="local PostgreSQL")
@@ -227,13 +288,21 @@ def test_credit_isolation_and_time_recalculation(monkeypatch):
     assert c.post(url, json=dict(kind="Payment verified", proof="statement A")).is_success
     assert c.post(url, json=dict(kind="Recovered", amount="40.00", proof="operator A")).is_success
     recovery = c.get("/api/dashboard").json()["report"]["recovery"]
-    assert recovery["remaining"] == "60.00"
-    assert recovery["recovered"] == "40.00" and recovery["operator_recorded"] == "40.00"
+    # The operator amount is not linked to CN-A, so it stays distinct and is
+    # flagged for reconciliation rather than merged into the carrier credit.
+    assert recovery["remaining"] == "20.00"
+    assert (
+        recovery["recovered"] == "80.00"
+        and recovery["operator_recorded"] == "40.00"
+        and recovery["source_confirmed"] == "40.00"
+    )
+    assert recovery["gross_identified"] == "100.00" and recovery["rate"] == "80.00"
+    assert recovery["needs_reconciliation"] == 1
     assert c.post(url, json=dict(kind="Recovered", amount="30.00", proof="bad credit", verification="Source confirmed", source_id="CN-A")).status_code == 422
     assert c.post(url, json=dict(kind="Recovered", amount="40.00", proof="source A", verification="Source confirmed", source_id="CN-A")).is_success
     recovery = c.get("/api/dashboard").json()["report"]["recovery"]
-    assert recovery["remaining"] == "60.00"
-    assert recovery["recovered"] == "40.00" and recovery["source_confirmed"] == "40.00"
+    assert recovery["remaining"] == "20.00"
+    assert recovery["recovered"] == "80.00" and recovery["source_confirmed"] == "40.00"
     assert c.post("/api/actions/" + bill["id"] + "?revision=1", json=dict(action="Escalated", note="review")).is_success
     assert c.get("/api/dashboard").json()["audit"]
 
@@ -241,7 +310,7 @@ def test_credit_isolation_and_time_recalculation(monkeypatch):
     moved = c.get("/api/dashboard").json()
     assert any(x["order"] == "C" and x["type"] == "SLA breach" for x in moved["cases"])
     assert any(x["order"] == "C" and x["type"] == "Stalled shipment" for x in moved["cases"])
-    assert moved["audit"] and moved["report"]["recovery"]["recovered"] == "40.00"
+    assert moved["audit"] and moved["report"]["recovery"]["recovered"] == "80.00"
 
     assert c.post(
         "/api/import?revision=2&confirm=true",
@@ -253,3 +322,183 @@ def test_credit_isolation_and_time_recalculation(monkeypatch):
     assert replaced["report"]["recovery"]["recovered"] == "0.00"
     assert replaced["report"]["recovery"]["remaining"] == "160.00"
     assert not replaced["audit"]
+
+
+@pytest.mark.skipif(os.getenv("RUN_DB_TESTS") != "1", reason="local PostgreSQL")
+def test_fully_credited_case_and_csv_guards(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.api.main import app
+
+    monkeypatch.setenv("AI_ENABLED", "false")
+    c = TestClient(app)
+    c.headers["X-Workspace"] = c.post("/api/workspaces").json()["workspace"]
+    erp = [
+        dict(
+            order_id="A", customer_name="Gamma", customer_tier="Standard",
+            carrier_code="Northstar", created_at="2026-12-01T00:00:00Z",
+            promised_delivery_at="2026-12-10T00:00:00Z", order_status="Confirmed",
+            currency="USD", order_value="1000", contracted_shipping_rate="150",
+        )
+    ]
+    tracking = [
+        dict(order_id="A", carrier_code="Northstar", event_id="A-E0", status="PickedUp", event_timestamp="2026-12-01T04:00:00Z"),
+        dict(order_id="A", carrier_code="Northstar", event_id="A-E1", status="Delivered", event_timestamp="2026-12-09T04:00:00Z"),
+    ]
+    billing = [
+        dict(order_id="A", carrier_code="Northstar", invoice_id="INV-A", amount="250", currency="USD", invoice_date="2026-12-11T00:00:00Z", transaction_type="CarrierCharge", payment_status="Paid"),
+        dict(order_id="A", carrier_code="Northstar", invoice_id="CN-A", amount="100", currency="USD", invoice_date="2026-12-12T00:00:00Z", transaction_type="CarrierCredit", payment_status="Credited", related_invoice_id="INV-A"),
+    ]
+    files = {
+        "erp": ("erp.json", json.dumps(erp).encode()),
+        "tracking": ("tracking.json", json.dumps(tracking).encode()),
+        "billing": ("billing.json", json.dumps(billing).encode()),
+    }
+    assert c.post("/api/import?revision=0&confirm=true", files=files).is_success
+    data = c.get("/api/dashboard").json()
+    bill = next(x for x in data["cases"] if x["order"] == "A" and x["type"] == BILL)
+    assert bill["impact"] == "0.00" and bill["credit"] == "100.00"
+    assert bill["gross_impact"] == "100.00" and bill["recovered"] == "100.00"
+    recovery = data["report"]["recovery"]
+    assert recovery["gross_identified"] == "100.00"
+    assert recovery["recovered"] == "100.00" and recovery["rate"] == "100.00"
+    assert recovery["remaining"] == "0.00" and recovery["source_confirmed"] == "100.00"
+    assert data["report"]["total"] == "0.00"
+    url = "/api/finance/" + bill["id"] + "?revision=1"
+    assert c.post(url, json=dict(kind="Recovered", amount="10.00", proof="settled")).status_code == 422
+
+    empty = TestClient(app)
+    empty.headers["X-Workspace"] = empty.post("/api/workspaces").json()["workspace"]
+    response = empty.get("/api/export/cases.csv?revision=0")
+    assert response.status_code == 409 and "Import records" in response.json()["detail"]
+    assert c.get("/api/export/cases.csv?revision=0").status_code == 409
+    assert c.get("/api/export/cases.csv?revision=1").status_code == 200
+
+
+@pytest.mark.skipif(os.getenv("RUN_DB_TESTS") != "1", reason="local PostgreSQL")
+def test_duplicate_append_cutoff_and_historical_replacement(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.api.main import app
+
+    monkeypatch.setenv("AI_ENABLED", "false")
+    c = TestClient(app)
+    c.headers["X-Workspace"] = c.post("/api/workspaces").json()["workspace"]
+    erp = [
+        dict(
+            order_id="C", customer_name="Gamma", customer_tier="Standard",
+            carrier_code="Northstar", created_at="2026-12-01T00:00:00Z",
+            promised_delivery_at="2027-01-01T00:00:00Z", order_status="Confirmed",
+            currency="USD", order_value="1000", contracted_shipping_rate="150",
+        )
+    ]
+    tracking = [
+        dict(order_id="C", carrier_code="Northstar", event_id="C-E0", status="PickedUp", event_timestamp="2026-12-01T04:00:00Z"),
+        dict(order_id="C", carrier_code="Northstar", event_id="C-E1", status="InTransit", event_timestamp="2026-12-29T00:00:00Z"),
+    ]
+    files = {
+        "erp": ("erp.json", json.dumps(erp).encode()),
+        "tracking": ("tracking.json", json.dumps(tracking).encode()),
+        "billing": ("billing.json", b"[]"),
+    }
+    assert c.post("/api/import?revision=0&confirm=true", files=files).is_success
+    generic = c.get("/api/dashboard").json()
+    assert not any(x["order"] == "C" for x in generic["cases"])
+    batch = [dict(order_id="C", carrier_code="Northstar", event_id="C-E2", status="InTransit", event_timestamp="2026-12-29T12:00:00Z")]
+    feed = {"file": ("feed.json", json.dumps(batch).encode())}
+    first = c.post("/api/append/tracking?revision=1", files=feed)
+    assert first.status_code == 200 and first.json()["revision"] == 2
+    assert not any(x["order"] == "C" for x in c.get("/api/dashboard").json()["cases"])
+    second = c.post(
+        "/api/append/tracking?revision=2&as_of=2027-01-03T00:00:00Z", files=feed
+    )
+    assert second.status_code == 200 and second.json()["revision"] == 3
+    moved = c.get("/api/dashboard").json()
+    assert any(x["order"] == "C" and x["type"] == "SLA breach" for x in moved["cases"])
+    assert any(x["order"] == "C" and x["type"] == "Stalled shipment" for x in moved["cases"])
+    replaced = c.post(
+        "/api/import?revision=3&confirm=true",
+        files=sample("golden"),
+        data={"as_of": "2026-12-10T00:00:00Z"},
+    )
+    assert replaced.status_code == 200 and replaced.json()["revision"] == 4
+    final = c.get("/api/dashboard").json()
+    assert final["report"]["total"] == "160.00"
+    assert final["asof"].startswith("2026-12-10T00:00:00")
+
+
+@pytest.mark.skipif(os.getenv("RUN_DB_TESTS") != "1", reason="local PostgreSQL")
+def test_prevented_and_csv_guards(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.api.main import app
+
+    monkeypatch.setenv("AI_ENABLED", "false")
+    c = TestClient(app)
+    c.headers["X-Workspace"] = c.post("/api/workspaces").json()["workspace"]
+    erp = [
+        dict(
+            order_id="E", customer_name="Gamma", customer_tier="Standard",
+            carrier_code="Northstar", created_at="2026-12-01T00:00:00Z",
+            promised_delivery_at="2026-12-10T00:00:00Z", order_status="Confirmed",
+            currency="USD", order_value="1000", contracted_shipping_rate="150",
+        ),
+        dict(
+            order_id="-X", customer_name="Gamma", customer_tier="Standard",
+            carrier_code="Northstar", created_at="2026-12-01T00:00:00Z",
+            promised_delivery_at="2026-12-10T00:00:00Z", order_status="Confirmed",
+            currency="USD", order_value="1000", contracted_shipping_rate="150",
+        ),
+        dict(
+            order_id="F", customer_name="Gamma", customer_tier="Standard",
+            carrier_code="Northstar", created_at="2026-12-01T00:00:00Z",
+            promised_delivery_at="2026-12-10T00:00:00Z", order_status="Confirmed",
+            currency="USD", order_value="1000", contracted_shipping_rate="150",
+        ),
+    ]
+    tracking = [
+        dict(order_id="E", carrier_code="Northstar", event_id="E-E0", status="PickedUp", event_timestamp="2026-12-01T04:00:00Z"),
+        dict(order_id="E", carrier_code="Northstar", event_id="E-E1", status="Delivered", event_timestamp="2026-12-09T04:00:00Z"),
+        dict(order_id="F", carrier_code="Northstar", event_id="F-E0", status="PickedUp", event_timestamp="2026-12-01T04:00:00Z"),
+        dict(order_id="F", carrier_code="Northstar", event_id="F-E1", status="Delivered", event_timestamp="2026-12-09T04:00:00Z"),
+    ]
+    billing = [
+        dict(order_id="E", carrier_code="Northstar", invoice_id="E-B", amount="250", currency="USD", invoice_date="2026-12-11T00:00:00Z", transaction_type="CarrierCharge", payment_status="Unpaid"),
+        dict(order_id="F", carrier_code="Northstar", invoice_id="F-B", amount="250", currency="USD", invoice_date="2026-12-11T00:00:00Z", transaction_type="CarrierCharge", payment_status="Paid"),
+        dict(order_id="F", carrier_code="Northstar", invoice_id="CN-F", amount="40", currency="USD", invoice_date="2026-12-12T00:00:00Z", transaction_type="CarrierCredit", payment_status="Credited", related_invoice_id="F-B"),
+    ]
+    files = {
+        "erp": ("erp.json", json.dumps(erp).encode()),
+        "tracking": ("tracking.json", json.dumps(tracking).encode()),
+        "billing": ("billing.json", json.dumps(billing).encode()),
+    }
+    assert c.post("/api/import?revision=0&confirm=true", files=files).is_success
+    data = c.get("/api/dashboard").json()
+    bill = next(x for x in data["cases"] if x["order"] == "E" and x["type"] == BILL)
+    assert bill["payment"] == "Unpaid" and bill["impact"] == "100.00"
+    url = "/api/finance/" + bill["id"] + "?revision=1"
+    assert c.post(url, json=dict(kind="Unpaid verified", proof="statement E")).is_success
+    blocked = c.post(url, json=dict(kind="Prevented", amount="20.00", proof="unpaid is not prevented"))
+    assert blocked.status_code == 422 and "not a prevented expense" in blocked.json()["detail"]
+    refreshed = c.get("/api/dashboard").json()
+    assert next(x for x in refreshed["cases"] if x["id"] == bill["id"])["prevented"] == "0.00"
+    linked_bill = next(x for x in refreshed["cases"] if x["order"] == "F" and x["type"] == BILL)
+    linked_url = "/api/finance/" + linked_bill["id"] + "?revision=1"
+    assert c.post(linked_url, json=dict(kind="Payment verified", proof="statement F")).is_success
+    assert c.post(
+        linked_url,
+        json=dict(kind="Recovered", amount="40.00", proof="linked operator F", source_id="CN-F"),
+    ).is_success
+    linked = next(
+        x
+        for x in c.get("/api/dashboard").json()["cases"]
+        if x["id"] == linked_bill["id"]
+    )
+    assert linked["remaining"] == "60.00" and linked["recovered"] == "40.00"
+    assert linked["operator_recovered"] == "0.00"
+    assert linked["source_confirmed_recovery"] == "40.00"
+    assert linked["needs_reconciliation"] is False
+    exported = c.get("/api/export/cases.csv?revision=1")
+    assert exported.status_code == 200 and exported.text.startswith("order,type,")
+    assert "'-X,Orphan or conflict" in exported.text
+    assert c.get("/api/export/cases.csv?revision=0").status_code == 409
+    empty = TestClient(app)
+    empty.headers["X-Workspace"] = empty.post("/api/workspaces").json()["workspace"]
+    assert empty.get("/api/export/cases.csv?revision=0").status_code == 409
