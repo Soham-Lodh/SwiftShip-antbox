@@ -84,19 +84,27 @@ def run(p, data, carriers):
         )
     elif tool == "recovery":
         text = " · ".join(
-            f"{k.title()} USD {report['recovery'][k]}"
+            f"{k.replace("_"," ").title()} USD {report['recovery'][k]}"
             for k in [
                 "identified",
                 "approved",
                 "disputed",
-                "recovered",
+                "source_confirmed",
+                "operator_recorded",
                 "prevented",
-                "remaining",
+                "confirmed_remaining",
+                "projected_remaining",
             ]
         )
     else:
         if tool == "approved":
-            refs = [x for x in rows if x["approved"] and x["state"] != "Resolved"]
+            refs = [
+                x
+                for x in rows
+                if x["approved"]
+                and D(x["impact"] or 0) > 0
+                and x["state"] != "Resolved"
+            ]
         elif tool == "duplicate_credits":
             refs = [x for x in rows if x.get("duplicate") and D(x["credit"]) > 0]
         else:

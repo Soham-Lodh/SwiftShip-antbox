@@ -53,11 +53,12 @@ export function Recovery({ r, cases, revision, filters = {} }) {
             ["gross_identified", "Gross identified"],
             ["approved", "Approved"],
             ["disputed", "Disputed"],
-            ["recovered", "Recovered"],
+            ["recovered", "Projected recovery"],
             ["operator_recorded", "Operator recorded"],
             ["source_confirmed", "Source confirmed"],
             ["prevented", "Prevented"],
-            ["remaining", "Remaining"],
+            ["confirmed_remaining", "Confirmed outstanding"],
+            ["projected_remaining", "Projected outstanding"],
           ].map(([k, label]) => (
             <div key={k}>
               <small>{label}</small>
@@ -66,16 +67,23 @@ export function Recovery({ r, cases, revision, filters = {} }) {
           ))}
         </div>
         <p>
-          Recovered · {m.rate == null ? "N/A" : m.rate + "%"} of gross
+          Confirmed recovery ·{" "}
+          {m.confirmed_rate == null ? "N/A" : m.confirmed_rate + "%"} of gross
           identified exposure before linked carrier credits. Outstanding
           exposure is {usd(m.outstanding)}. Approval and dispute figures can
           overlap. Closing a case does not count as recovery.
         </p>
+        <p>
+          Billing · {m.identified_count} identified · {m.credited_count} fully
+          credited · {m.outstanding_count} outstanding · {m.pending_count}{" "}
+          awaiting verification
+        </p>
         {m.needs_reconciliation > 0 && (
           <p role="alert">
-            {m.needs_reconciliation} case(s) need reconciliation: operator
-            recovery of {usd(m.unlinked_operator)} is not linked to a carrier
-            credit by source ID.
+            {m.needs_reconciliation} case(s) need reconciliation. Projections
+            include operator recovery of {usd(m.unlinked_operator)} and reported
+            prevention. Verify these against source records before counting
+            savings.
           </p>
         )}
         <small>Billing exposure by payment status</small>
@@ -195,13 +203,40 @@ export function Investigation({ x, change, busy }) {
         <h2>Financial outcome</h2>
         <p>
           {x.payment || "Unknown"} ·{" "}
-          {x.impact == null ? "Unpriced" : usd(x.remaining) + " outstanding"}
+          {x.impact == null
+            ? "Unpriced"
+            : usd(x.confirmed_remaining) +
+              " confirmed outstanding · " +
+              usd(x.projected_remaining) +
+              " projected"}
         </p>
         {x.entries?.map((e) => (
           <p key={e.proof}>
             {e.kind} · {usd(e.amount)} · {e.proof} ·{" "}
             {e.verification || "Operator recorded"} ·{" "}
-            {new Date(e.created).toLocaleString()}
+            {new Date(e.created).toLocaleString()}{" "}
+            {e.source_id && " · " + e.source_id}
+            {e.kind === "Recovered" &&
+              !e.source_id &&
+              Object.entries(x.credits || {})
+                .filter(
+                  ([id, value]) =>
+                    Number(value) === Number(e.amount) &&
+                    !x.entries.some((entry) => entry.source_id === id),
+                )
+                .map(([id]) => (
+                  <button
+                    disabled={!!busy}
+                    key={id}
+                    onClick={() =>
+                      change("/finance/" + x.id + "/link/" + e.id, {
+                        source_id: id,
+                      })
+                    }
+                  >
+                    Link to credit {id} · {usd(e.amount)}
+                  </button>
+                ))}
           </p>
         ))}
         <form
@@ -250,7 +285,9 @@ export function Investigation({ x, change, busy }) {
                 defaultValue="Operator recorded"
               >
                 <option>Operator recorded</option>
-                {kind === "Recovered" && <option>Source confirmed</option>}
+                {kind === "Recovered" && x.credit_ids?.length > 0 && (
+                  <option>Source confirmed</option>
+                )}
               </select>
             </label>
             {cash && (
@@ -260,19 +297,29 @@ export function Investigation({ x, change, busy }) {
                   type="number"
                   step=".01"
                   min=".01"
-                  max={x.remaining}
+                  max={
+                    kind === "Recovered" && x.credit_ids?.length
+                      ? undefined
+                      : x.remaining
+                  }
                   name="amount"
                   required
                 />
               </label>
             )}
-            <label>
-              Source record ID
-              <input
-                name="source_id"
-                placeholder="Credit ID to link (optional)"
-              />
-            </label>
+            {kind === "Recovered" && x.credit_ids?.length > 0 && (
+              <label>
+                Applied credit
+                <select name="source_id">
+                  <option value="">Unlinked claim</option>
+                  {x.credit_ids.map((id) => (
+                    <option key={id} value={id}>
+                      {id} · {usd(x.credits?.[id])}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label>
               Evidence reference
               <input
@@ -387,5 +434,51 @@ export function Append({ change, d }) {
         </small>
       ))}
     </section>
+  );
+}
+
+export function Archive({ revision }) {
+  const [rows, setRows] = useState([]),
+    [selected, select] = useState(""),
+    [error, fail] = useState("");
+  useEffect(() => {
+    const ctrl = new AbortController();
+    api("/history?revision=" + revision, undefined, ctrl.signal)
+      .then(setRows)
+      .catch((e) => {
+        if (!ctrl.signal.aborted) fail(e.message);
+      });
+    return () => ctrl.abort();
+  }, [revision]);
+  if (error) return <p role="alert">{error}</p>;
+  if (!rows.length) return null;
+  const datasets = new Map();
+  for (const row of rows)
+    if (!datasets.has(row.dataset)) datasets.set(row.dataset, row.at);
+  return (
+    <details>
+      <summary>Archived actions and settlements · read only</summary>
+      <label>
+        Previous dataset
+        <select value={selected} onChange={(e) => select(e.target.value)}>
+          <option value="">Select a dataset</option>
+          {[...datasets].map(([id, at]) => (
+            <option key={id} value={id}>
+              {new Date(at).toLocaleString()} · {id.slice(0, 8)}
+            </option>
+          ))}
+        </select>
+      </label>
+      {rows
+        .filter((r) => r.dataset === selected)
+        .map((r, i) => (
+          <p key={i}>
+            {r.action} · {r.note}
+            <small>
+              {r.entity} · r{r.revision} · {new Date(r.at).toLocaleString()}
+            </small>
+          </p>
+        ))}
+    </details>
   );
 }

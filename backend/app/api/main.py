@@ -290,7 +290,9 @@ def export_cases(
             "impact_usd",
             "state",
             "payment",
-            "remaining_usd",
+            "confirmed_remaining_usd",
+            "projected_remaining_usd",
+            "financial_status",
             "invoice",
             "detail",
         ]
@@ -305,7 +307,9 @@ def export_cases(
                 x["impact"] if x["impact"] is not None else "",
                 ledger.csv_cell(x["state"]),
                 ledger.csv_cell(x.get("payment", "Unknown")),
-                x.get("remaining", ""),
+                x["confirmed_remaining"],
+                x["projected_remaining"],
+                x["financial_status"],
                 ledger.csv_cell(x.get("invoice") or ""),
                 ledger.csv_cell(x["detail"]),
             ]
@@ -347,6 +351,50 @@ def finance(
 
     return once(
         c, w, key, ["finance", revision, entity, item.model_dump(mode="json")], save
+    )
+
+
+class Link(BaseModel):
+    source_id: str = Field(min_length=1, max_length=120)
+
+
+@app.post("/api/finance/{entity}/link/{entry_id}")
+def link(
+    entity: str,
+    entry_id: int,
+    item: Link,
+    revision: int,
+    w=W,
+    c=DB,
+    key: UUID | None = KEY,
+):
+    def save():
+        current(c, w, revision, True)
+        ledger.link_credit(c, w, entity, entry_id, item.source_id)
+        log(
+            c,
+            w,
+            revision,
+            f"Settlement {entry_id}",
+            "Credit linked",
+            "Operator recorded",
+            f"{entity} · {item.source_id}",
+        )
+        return dict(message="Credit linked to the original recovery")
+
+    return once(c, w, key, ["link", revision, entity, entry_id, item.source_id], save)
+
+
+@app.get("/api/history")
+def archived(revision: int, w=W, c=DB):
+    active = str(current(c, w, revision, True).dataset)
+    return read(
+        c,
+        w,
+        """select dataset,revision,entity,at,action,note from audit where w=:w and dataset<>:d
+    union all select dataset,revision,entity,created,kind,concat(proof,' · USD ',amount,' · ',verification,' ',source_id)
+    from settlements where w=:w and dataset<>:d order by at desc""",
+        d=active,
     )
 
 
@@ -548,6 +596,8 @@ def transition(c, w, revision, entity, item):
         item.action != "Dispute approved" or x["type"] == "Billing overcharge",
         "Only billing cases qualify",
     )
+    if item.action == "Dispute approved":
+        require(ledger.D(x["impact"] or 0) > 0, "No outstanding dispute")
     log(c, w, revision, entity, item.action, prior, item.note)
     return dict(message=item.action)
 
@@ -560,6 +610,22 @@ class Turn(BaseModel):
 class Question(BaseModel):
     history: list[Turn] = Field(default_factory=list, max_length=6)
     question: str = Field(min_length=1, max_length=600)
+
+
+@app.post("/api/guide")
+def guide_question(item: Question):
+    try:
+        return assistant.answer(
+            None, 0, item.question, [x.model_dump() for x in item.history]
+        )
+    except ValueError:
+        return dict(
+            answer="Upload ERP, tracking and billing files or explore the sample workspace to answer report questions. You can ask about SLA, quarantine or the assignment now.",
+            revision=0,
+            mode="Guide",
+            source="Guide",
+            cases=[],
+        )
 
 
 @app.post("/api/chat")

@@ -233,17 +233,41 @@ def answer(w, rev, q, history=None):
             cases=[],
             source="Guide",
         )
+    history = [turn for turn in (history or []) if not guardrail(turn["question"])]
+    if history and re.fullmatch(
+        r"(?:what does (?:it|that|that term) mean|explain (?:it|that|that term)(?: again)?|in simple terms|what is that)[?.! ]*",
+        q.strip(),
+        re.I,
+    ):
+        topic = re.search(
+            r"\b(sla|erp|quarantine|overcharge|recovery|webhook|exposure|orphan|stalled shipment|idempotency)\b",
+            history[-1]["question"],
+            re.I,
+        )
+        if topic:
+            q = "What is " + topic[0] + "?"
+    safety = guardrail(q)
+    # Exact nonstandard order IDs can be looked up locally without sending an
+    # unrelated prompt to a provider or disclosing data outside this workspace.
+    if safety and rev and re.fullmatch(r"[\w./:-]{1,64}", q.strip()):
+        with scoped(w, rev) as conn:
+            if sql(
+                conn,
+                "select 1 from canonical where w=:w and oid=:oid",
+                w=w,
+                oid=q.strip(),
+            ).first():
+                safety = None
+    if safety:
+        safety["revision"] = rev
+        return safety
     general = general_answer(q)
     if general:
         general["revision"] = rev
         return general
-    safety = guardrail(q)
-    if safety:
-        safety["revision"] = rev
-        return safety
     if not rev:
         raise ValueError("Import records before asking a question")
-    history = history or []
+    history = [turn for turn in history if not general_answer(turn["question"])]
     previous = " ".join(x["question"] for x in reversed(history))
     follow = bool(
         history
@@ -299,7 +323,11 @@ def answer(w, rev, q, history=None):
                     ),
                     "",
                 )
-        plan = analytics_tools.plan(query)
+        plan = (
+            None
+            if re.search(r"\b(?:SS|RP|FEED)-[\w-]+", q, re.I)
+            else analytics_tools.plan(query)
+        )
         if plan:
             names = [
                 k
@@ -316,16 +344,35 @@ def answer(w, rev, q, history=None):
                 )
             return result
         data = dashboard(c, w, carrier, tier)
-        order = next(
-            (
-                x[0]
-                for x in sql(
-                    c, "select distinct oid from canonical where w=:w order by oid", w=w
-                )
-                if re.search(r"(?<![\w-])" + re.escape(x[0]) + r"(?![\w-])", q)
-            ),
-            None,
-        )
+        identifiers = sql(
+            c, "select distinct oid from canonical where w=:w", w=w
+        ).scalars()
+        matches = [
+            oid
+            for oid in identifiers
+            if (len(oid) > 2 or q.strip() == oid or ("order " + oid) in q)
+            and re.search(r"(?<![\w-])" + re.escape(oid) + r"(?![\w-])", q, re.I)
+        ]
+        exact = [
+            oid
+            for oid in matches
+            if re.search(r"(?<![\w-])" + re.escape(oid) + r"(?![\w-])", q)
+        ]
+        if len(exact or matches) > 1:
+            return dict(
+                answer="Multiple order IDs match. Ask about one exact case-sensitive ID at a time.",
+                revision=rev,
+                mode="Database",
+                cases=[],
+            )
+        order = next(iter(exact or matches), None)
+        if not order and re.search(r"\b(?:SS|RP|FEED)-[\w-]+", q, re.I):
+            return dict(
+                answer="No matching order in this revision. Check the exact ID.",
+                revision=rev,
+                mode="Database",
+                cases=[],
+            )
         if not order and follow and not carrier and not tier:
             tokens = [t.strip("?,.") for t in previous.split()][:80]
             possible = set(
@@ -398,13 +445,6 @@ def answer(w, rev, q, history=None):
             )
         )
         ids = ["order"] + [x["id"] for x in cases[:3]]
-    elif re.search(r"\b(?:SS|RP|FEED)-[\w-]+", q, re.I):
-        return dict(
-            answer="No matching order in this revision. Check the exact ID.",
-            revision=rev,
-            mode="Database",
-            cases=[],
-        )
     else:
         patterns = [
             ("fix|improve|action|priorit", "fixes"),
@@ -490,7 +530,11 @@ def compose(w, rev, case_id):
         return "\n\n".join([why, evidence, *checks, f"Next step: {action}"])
 
     fallback = dict(text=render(case["detail"]), mode="Evidence template")
-    if not enabled() or not slots.acquire(False):
+    if (
+        (case["type"] == BILL and case["impact"] == "0.00")
+        or not enabled()
+        or not slots.acquire(False)
+    ):
         return fallback
     try:
         choices = {

@@ -19,6 +19,13 @@ with sync_playwright() as p:
 
     see("Import your data")
     assert page.evaluate("!sessionStorage.swift")
+    click("Open SwiftShip assistant")
+    page.get_by_label("Question").fill("SLA full form")
+    click("Send")
+    see("Service Level Agreement")
+    assert page.evaluate("!sessionStorage.swift")
+    click("Minimize assistant")
+    page.reload()
     page.wait_for_timeout(500)
     if os.getenv("SAVE_SCREENSHOTS"):
         page.screenshot(path="intake.png", full_page=True)

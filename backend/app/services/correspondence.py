@@ -23,6 +23,11 @@ def guidance(case):
     policy = case.get("policy_evidence", {})
     tolerance = policy.get("tolerance_usd", "1.00")
     stall_hours = policy.get("stall_hours", 48)
+    if case["type"] == BILL and case["impact"] == "0.00":
+        return (
+            "The applied credit brought this invoice within the permitted amount.",
+            "Keep the credit note with the invoice. No further dispute is due.",
+        )
     if case["type"] == BILL:
         if reason.startswith("Additional freight"):
             return (

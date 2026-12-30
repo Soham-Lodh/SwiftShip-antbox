@@ -53,6 +53,10 @@ def explain_case(item, order, invoice, events, rule, credit, claim, duplicate):
         calc["Disputable amount"] = (
             f"{cents(net)} − {'0.00' if full else order['rate']} = USD {item['impact']}"
         )
+        if D(item["impact"]) == 0:
+            calc["Disputable amount"] = (
+                f"Net USD {cents(net)} is within terms. No dispute remains."
+            )
         hypothesis = (
             "A repeat billing submission is possible."
             if duplicate

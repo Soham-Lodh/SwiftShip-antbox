@@ -1,3 +1,4 @@
+import { Archive } from "./components/Operations";
 import { Recovery, Failures, Append } from "./pages/OperationsPage";
 import React, { useState as state, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
@@ -369,7 +370,7 @@ function App() {
                           Timer,
                         ],
                         [
-                          "Overcharges",
+                          "Outstanding overcharges",
                           r.charges,
                           usd(r.billing) + " in billing risk",
                           Receipt,
@@ -486,6 +487,7 @@ function App() {
                 {page === "Audit trail" && (
                   <section>
                     <h2>Workspace history</h2>
+                    <Archive revision={d.revision} />
                     {d.audit.map((x) => (
                       <p key={x.seq} className="py-3 border-b break-words">
                         {x.prior} → <b>{x.action}</b> · {x.note}
@@ -656,7 +658,15 @@ function Cases({ rows, open, compact, go, showDraft, explain }) {
                 <td>{x.tier}</td>
                 <td>{x.type}</td>
                 <td>
-                  <span className="tag">{x.state}</span>
+                  <span className="tag">
+                    {x.financial_status === "Fully credited" ||
+                    x.financial_status === "Within tolerance"
+                      ? x.financial_status
+                      : x.state}
+                  </span>
+                  {x.needs_reconciliation && (
+                    <small>Awaiting verification</small>
+                  )}
                 </td>
                 <td className="font-semibold">{usd(x.impact)}</td>
                 <td onClick={(e) => e.stopPropagation()}>
@@ -794,8 +804,9 @@ function Health({ d, change }) {
             <h3>Carrier feed freshness</h3>
             <p>
               {d.integration.outages
-                ? d.integration.outages + " carrier feed(s) in outage"
-                : "No carrier feed outages detected."}
+                ? d.integration.outages +
+                  " carrier(s) with suspected interruptions. Check active shipments and confirm with the carrier."
+                : "Record age measures freshness at the cutoff. It cannot confirm a connection failure."}
             </p>
             <table>
               <thead>

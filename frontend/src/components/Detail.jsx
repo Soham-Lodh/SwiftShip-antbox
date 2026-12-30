@@ -24,6 +24,9 @@ export function Detail({ x, close, change, notice, busy, explain }) {
         {x.type} · {x.order} · {usd(x.impact)}
       </h2>
       {notice}
+      <p>
+        Workflow · {x.state} · Finance · {x.financial_status}
+      </p>
       <p>{x.detail}</p>
       <small>
         {x.action} · {x.id} · Policy {x.policy || "v1"}
@@ -88,7 +91,7 @@ export function Detail({ x, close, change, notice, busy, explain }) {
           {[
             ["Resolved", "Mark resolved"],
             ["Escalated", "Escalate"],
-            ...(x.type === "Billing overcharge"
+            ...(x.type === "Billing overcharge" && Number(x.impact) > 0
               ? [["Dispute approved", "Approve dispute"]]
               : []),
           ]

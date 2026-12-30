@@ -87,7 +87,7 @@ def _breakdown(case, entries):
 
 
 def remaining_balance(case, entries):
-    """Subtract applied credits once, then distinct recoveries and prevention.
+    """Projected balance after reported recoveries and prevention.
 
     Finance already removes linked carrier credits from the case impact. An
     operator-recorded recovery only overlaps a credit when its source_id links
@@ -96,25 +96,27 @@ def remaining_balance(case, entries):
     """
     impact = D(case.get("impact") or 0)
     b = _breakdown(case, entries)
-    return cents(max(D(0), impact - b["extra_operator"] - b["extra_source"] - b["prevented"]))
+    return cents(
+        max(D(0), impact - b["extra_operator"] - b["extra_source"] - b["prevented"])
+    )
 
 
 def effective_recovery(case, entries):
     """Return distinct recovered cash, without counting one credit twice."""
     b = _breakdown(case, entries)
     gross = _gross(case)
-    return cents(
-        min(gross, b["credited"] + b["extra_operator"] + b["extra_source"])
-    )
+    return cents(min(gross, b["credited"] + b["extra_operator"] + b["extra_source"]))
 
 
 def validate_source(case, kind, amount, source_id, record, consumed=D(0)):
     """Validate that a billing row proves the recorded cash outcome."""
-    require(kind in ("Recovered", "Prevented"), "Only cash outcomes can be source confirmed")
+    require(
+        kind in ("Recovered", "Prevented"), "Only cash outcomes can be source confirmed"
+    )
     require(source_id, "Source-confirmed outcomes require a billing record ID")
     require(isinstance(record, dict), "Source record was not found for this case")
     require(
-        source_id in {record.get("invoice_id"), record.get("related_invoice_id")},
+        source_id == record.get("invoice_id"),
         "Source record does not match the supplied ID",
     )
     invoice = case.get("invoice")
@@ -131,13 +133,68 @@ def validate_source(case, kind, amount, source_id, record, consumed=D(0)):
         "Source credit is not marked as credited",
     )
     require(
-        not invoice or record.get("related_invoice_id") == invoice,
+        invoice and record.get("related_invoice_id") == invoice,
         "Credit does not belong to the disputed invoice",
     )
     credit = D(record.get("usd") or 0)
     require(D(amount) == credit, "Credit amount does not match the recorded recovery")
     require(consumed + D(amount) <= credit, "Source credit was already consumed")
     return True
+
+
+def check_credit(c, w, row, source_id, amount, entries, kind):
+    require(
+        row["type"] == BILL and source_id in row.get("credit_ids", []),
+        "Select a credit applied to this invoice",
+    )
+    found = sql(
+        c,
+        """select payload from canonical where w=:w and source='billing'
+       and oid=:o and payload->>'carrier_code'=:carrier and payload->>'invoice_id'=:credit
+       and payload->>'transaction_type'='CarrierCredit' and payload->>'related_invoice_id'=:invoice""",
+        w=w,
+        o=row["order"],
+        carrier=row["carrier"],
+        credit=source_id,
+        invoice=row["invoice"],
+    ).scalar_one_or_none()
+    consumed = sum(
+        (D(e["amount"]) for e in entries if e["source_id"] == source_id), D(0)
+    )
+    validate_source(row, kind, amount, source_id, found, consumed)
+
+
+def link_credit(c, w, entity, entry_id, source_id):
+    # Caller holds the workspace lock, including through the audit write.
+    row = sql(
+        c, "select payload from cases where w=:w and id=:entity", w=w, entity=entity
+    ).scalar()
+    require(row, "Case unavailable")
+    entries = list(
+        sql(
+            c,
+            """select id,kind,amount,verification,source_id from settlements
+       where w=:w and entity=:entity and dataset=(select dataset::text from workspace where id=:w)""",
+            w=w,
+            entity=entity,
+        ).mappings()
+    )
+    entry = next((e for e in entries if e["id"] == entry_id), None)
+    require(
+        entry
+        and entry["kind"] == "Recovered"
+        and not entry["source_id"]
+        and not _is_source(entry),
+        "Select an unlinked operator recovery",
+    )
+    check_credit(c, w, row, source_id, entry["amount"], entries, "Recovered")
+    sql(
+        c,
+        "update settlements set source_id=:s, verification='Source confirmed' where id=:i and w=:w",
+        s=source_id,
+        i=entry_id,
+        w=w,
+    )
 
 
 def record(c, w, rev, entity, item):
@@ -154,12 +211,17 @@ def record(c, w, rev, entity, item):
             c,
             """select kind,amount,verification,source_id from settlements
                where w=:w and entity=:i
-                 and dataset=(select dataset::text from workspace where id=:w)""",
+                 and dataset=(select dataset::text from workspace where id=:w) order by id""",
             w=w,
             i=entity,
         ).mappings()
     ]
-    if item.kind in ("Carrier response", "Evidence reviewed", "Payment verified", "Unpaid verified"):
+    if item.kind in (
+        "Carrier response",
+        "Evidence reviewed",
+        "Payment verified",
+        "Unpaid verified",
+    ):
         require(item.amount == 0, "Notes cannot include money")
     if item.kind in ("Payment verified", "Unpaid verified"):
         require(
@@ -202,26 +264,8 @@ def record(c, w, rev, entity, item):
                 payment == "Paid",
                 "Verify invoice payment status before recording this outcome",
             )
-    if item.verification == "Source confirmed":
-        found = sql(
-            c,
-            """select payload from canonical
-               where w=:w and source='billing'
-                 and (payload->>'invoice_id'=:source or payload->>'related_invoice_id'=:source)
-                 and oid=:o limit 1""",
-            w=w,
-            source=source_id,
-            o=row["order"],
-        ).scalar()
-        consumed = sum(
-            (
-                D(e["amount"] or 0)
-                for e in entries
-                if e["kind"] == "Recovered" and e.get("source_id") == source_id
-            ),
-            D(0),
-        )
-        validate_source(row, item.kind, item.amount, source_id, found, consumed)
+    if source_id or item.verification == "Source confirmed":
+        check_credit(c, w, row, source_id, item.amount, entries, item.kind)
     result = sql(
         c,
         """insert into settlements(w,dataset,revision,entity,original,kind,amount,proof,verification,source_id)
@@ -245,7 +289,7 @@ def enrich(c, w, cases, audit):
     entries = {}
     for r in sql(
         c,
-        """select entity,kind,amount,proof,created,revision,verification,source_id
+        """select id,entity,kind,amount,proof,created,revision,verification,source_id
            from settlements where w=:w
              and dataset=(select dataset::text from workspace where id=:w)
            order by id desc""",
@@ -271,19 +315,36 @@ def enrich(c, w, cases, audit):
         gross = _gross(x)
         x["gross_impact"] = cents(gross)
         x["operator_recovered"] = cents(b["extra_operator"])
-        x["source_confirmed_recovery"] = cents(min(gross, credits + b["extra_source"]))
+        x["source_confirmed_recovery"] = cents(min(gross, credits))
         x["unlinked_operator"] = cents(b["unlinked_operator"])
-        x["needs_reconciliation"] = b["needs_reconciliation"]
+        x["needs_reconciliation"] = bool(
+            b["unlinked_operator"] or b["prevented"] or b["extra_source"]
+        )
         x["recovered"] = effective_recovery(x, x["entries"])
         x["prevented"] = cents(b["prevented"])
         x["remaining"] = remaining_balance(x, x["entries"])
+        x["confirmed_remaining"] = (
+            cents(D(x["impact"])) if x["impact"] is not None else None
+        )
+        x["projected_remaining"] = x["remaining"] if x["impact"] is not None else None
+        x["financial_status"] = (
+            "Unpriced"
+            if x["impact"] is None
+            else (
+                "Awaiting verification"
+                if x["needs_reconciliation"]
+                else (
+                    "Fully credited"
+                    if D(x["impact"]) == 0 and credits >= gross
+                    else "Within tolerance" if D(x["impact"]) == 0 else "Outstanding"
+                )
+            )
+        )
         cash = [e for e in x["entries"] if e["kind"] in ("Recovered", "Prevented")]
         x["recovery_status"] = (
             "Source-confirmed"
             if any(_is_source(e) for e in cash) or credits > 0
-            else "Operator-recorded"
-            if cash
-            else "Not recorded"
+            else "Operator-recorded" if cash else "Not recorded"
         )
 
 
@@ -296,6 +357,7 @@ def metrics(rows):
     gross = sum((_gross(x) for x in rows), D(0))
     recovered = total(rows, "recovered")
     outstanding = total(rows, "remaining")
+    billing = [x for x in rows if x.get("type") == BILL]
     return dict(
         identified=cents(amount),
         gross_identified=cents(gross),
@@ -308,7 +370,21 @@ def metrics(rows):
         source_confirmed=cents(total(rows, "source_confirmed_recovery")),
         prevented=cents(total(rows, "prevented")),
         remaining=cents(outstanding),
-        outstanding=cents(outstanding),
+        outstanding=cents(amount),
+        confirmed_remaining=cents(amount),
+        projected_remaining=cents(outstanding),
+        confirmed_rate=(
+            cents(100 * total(rows, "source_confirmed_recovery") / gross)
+            if gross
+            else None
+        ),
+        identified_count=len(billing),
+        credited_count=sum(
+            D(x["impact"]) == 0 and D(x.get("credit") or 0) >= _gross(x)
+            for x in billing
+        ),
+        outstanding_count=sum(D(x["impact"]) > 0 for x in billing),
+        pending_count=sum(bool(x.get("needs_reconciliation")) for x in billing),
         rate=cents(100 * recovered / gross) if gross else None,
         needs_reconciliation=sum(bool(x.get("needs_reconciliation")) for x in rows),
         unlinked_operator=cents(total(rows, "unlinked_operator")),
@@ -344,11 +420,11 @@ def performance(rows, orders):
                 breaches=breaches,
                 rate=cents(D(100) * breaches / len(active)) if active else None,
                 delay=cents(sum(delays) / len(delays)) if delays else None,
-                overcharges=len(bills),
+                overcharges=sum(D(x["impact"]) > 0 for x in bills),
                 billing=cents(total(bills)),
                 per_order=cents(total(bills) / len(group)) if group else None,
                 stalled=sum(x["type"] == STALL for x in cases),
-                recovered=cents(total(cases, "recovered")),
+                recovered=cents(total(cases, "source_confirmed_recovery")),
                 risk=cents(total(cases)),
             )
         )
@@ -359,7 +435,7 @@ def simulate(rows, billing=0, sla=0, orphan=0):
     return cents(
         sum(
             (
-                D(x["remaining"])
+                D(x.get("confirmed_remaining", x["remaining"]) or 0)
                 * {BILL: billing, SLA: sla, CONFLICT: orphan}.get(x["type"], 0)
                 / 100
                 for x in rows
