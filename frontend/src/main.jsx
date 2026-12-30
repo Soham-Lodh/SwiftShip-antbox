@@ -189,6 +189,17 @@ function App() {
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     });
   }
+  function exportCsv() {
+    run("Preparing CSV", async () => {
+      const query = new URLSearchParams({ ...filters, revision: d.revision });
+      const url = URL.createObjectURL(await api("/export/cases.csv?" + query));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "SwiftShip-exceptions-r" + d.revision + ".csv";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    });
+  }
   const notice = error ? (
     <div role="alert" className="p-3 bg-ink text-mist rounded-lg">
       {error}{" "}
@@ -284,6 +295,10 @@ function App() {
                   <button className="row" onClick={download}>
                     <Download size={16} />
                     Full PDF
+                  </button>
+                  <button className="row" onClick={exportCsv}>
+                    <Download size={16} />
+                    Export CSV
                   </button>
                   <button className="primary" onClick={() => go("Import data")}>
                     <Upload size={16} />
@@ -420,7 +435,7 @@ function App() {
                                 </div>
                                 <div className="bg-ink rounded-full mt-2">
                                   <div
-                                    className="h-2 rounded-full bg-gold"
+                                    className="h-2 rounded-full bg-[#F24D5C]"
                                     style={{ width: (x.rate || 0) + "%" }}
                                   />
                                 </div>
@@ -439,6 +454,7 @@ function App() {
                           explain,
                           showDraft,
                           revision: d.revision,
+                          filters,
                         }}
                         cases={d.cases}
                       />
@@ -676,7 +692,7 @@ function Cases({ rows, open, compact, go, showDraft, explain }) {
     </section>
   );
 }
-function Reports({ r, cases, open, explain, showDraft }) {
+function Reports({ r, cases, open, explain, showDraft, revision, filters }) {
   return (
     <>
       <section>
@@ -712,7 +728,7 @@ function Reports({ r, cases, open, explain, showDraft }) {
         ))}
       </section>
       <Correspondence {...{ cases, open, explain }} />
-      <Recovery r={r} cases={cases} />
+      <Recovery r={r} cases={cases} revision={revision} filters={filters} />
     </>
   );
 }
@@ -748,12 +764,22 @@ function Health({ d, change }) {
     <>
       <section>
         <div className="row justify-between">
-          <h2>Source quality</h2>
+          <h2>Integration health</h2>
           <button className="primary" onClick={() => change("/simulate")}>
             Simulate dirty feed
           </button>
         </div>
         <Stats stats={d.report.stats} />
+        <small>
+          {d.batches[0]
+            ? "Last batch: " +
+              d.batches[0].mode +
+              " · r" +
+              d.batches[0].revision +
+              " · " +
+              d.batches[0].created
+            : "No batches recorded yet."}
+        </small>
         <small>
           Orphans are included in accepted rows. Simulation adds a renamed
           promise field, repeated scan and invalid order.

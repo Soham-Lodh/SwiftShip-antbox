@@ -164,16 +164,40 @@ export default function Chat({
           cases: [item],
           source: "Reports",
         };
-      } else
-        result = revision
-          ? await api("/chat?" + rev, { question, history }, c.signal)
-          : {
-              answer:
-                "I’m SwiftShip’s operations assistant. Add ERP orders, tracking and billing exports, then validate and generate your report. I can explain its findings and show you the records behind them.",
-              revision: 0,
-              mode: "Import help",
-              cases: [],
-            };
+      } else if (revision)
+        result = await api("/chat?" + rev, { question, history }, c.signal);
+      else {
+        const general =
+          /^(?:hi|hello|hey|who are you|what are you|what can you do|help|introduce yourself|what is|what are|define|meaning|explain)\b/i.test(
+            question.trim(),
+          );
+        if (general) {
+          try {
+            if (!sessionStorage.swift)
+              sessionStorage.swift = (await api("/workspaces", {})).workspace;
+            result = await api(
+              "/chat?revision=0",
+              { question, history: [] },
+              c.signal,
+            );
+          } catch {
+            result = null;
+          }
+        }
+        if (!result)
+          result = {
+            answer:
+              /^(?:hi|hello|hey|who are you|what are you|what can you do|help|introduce yourself)\b/i.test(
+                question.trim(),
+              )
+                ? "I’m SwiftShip’s operations assistant. I can explain SwiftShip terms and requirements, and after you upload ERP, tracking and billing exports I can summarize your report and show the records behind it."
+                : "I’m SwiftShip’s operations assistant. Add ERP orders, tracking and billing exports, then validate and generate your report. I can explain SwiftShip terms and findings and show you the records behind them.",
+            revision: 0,
+            mode: general ? "Guide" : "Import help",
+            cases: [],
+            source: "Guide",
+          };
+      }
       if (c.signal.aborted) return;
       const next = [...turns, { ...result, id: crypto.randomUUID(), question }];
       set(next);

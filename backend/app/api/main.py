@@ -263,6 +263,59 @@ def view(carrier: str = "", tier: str = "", kind: str = "", w=W, c=DB):
     return dashboard(c, w, carrier, tier, kind)
 
 
+@app.get("/api/export/cases.csv")
+def export_cases(
+    revision: int,
+    carrier: str = "",
+    tier: str = "",
+    kind: str = "",
+    w=W,
+    c=DB,
+):
+    sql(c, "set transaction isolation level repeatable read")
+    data = dashboard(c, w, carrier, tier, kind)
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(
+        [
+            "order",
+            "type",
+            "carrier",
+            "tier",
+            "impact_usd",
+            "state",
+            "payment",
+            "remaining_usd",
+            "invoice",
+            "detail",
+        ]
+    )
+    for x in data["cases"]:
+        writer.writerow(
+            [
+                x["order"],
+                x["type"],
+                x["carrier"],
+                x["tier"],
+                x["impact"] if x["impact"] is not None else "",
+                x["state"],
+                x.get("payment", "Unknown"),
+                x.get("remaining", ""),
+                x.get("invoice") or "",
+                x["detail"],
+            ]
+        )
+    return Response(
+        out.getvalue(),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": "attachment; filename=SwiftShip-exceptions-r"
+            + str(data["revision"])
+            + ".csv"
+        },
+    )
+
+
 @app.get("/api/report.pdf")
 def download(revision: int, w=W, c=DB):
     pdf = sql(
@@ -348,7 +401,7 @@ def append(
         c,
         w,
         key,
-        ["append", revision, source, digest(items)],
+        ["append", revision, source, digest(items), stamp(as_of) if as_of else None],
         lambda: publish(c, w, revision, at=as_of, append=(source, items)),
     )
 
@@ -367,8 +420,25 @@ def webhook(
         c,
         w,
         key,
-        ["tracking", revision, digest(items)],
+        ["tracking", revision, digest(items), stamp(as_of) if as_of else None],
         lambda: publish(c, w, revision, at=as_of, append=("tracking", items)),
+    )
+
+
+@app.post("/api/reevaluate")
+def reevaluate(
+    revision: int,
+    as_of: str | None = None,
+    c=DB,
+    w=W,
+    key: UUID | None = KEY,
+):
+    return once(
+        c,
+        w,
+        key,
+        ["reevaluate", revision, stamp(as_of) if as_of else None],
+        lambda: publish(c, w, revision, at=as_of, reevaluate=True),
     )
 
 
@@ -406,12 +476,13 @@ class Scenario(BaseModel):
     orphan_reduction: int = Field(default=0, ge=0, le=100)
     carrier: str = Field(default="", max_length=64)
     tier: str = Field(default="", max_length=32)
+    kind: str = Field(default="", max_length=64)
 
 
 @app.post("/api/scenario")
 def scenario(item: Scenario, revision: int, w=W, c=DB):
     current(c, w, revision, True)
-    data = dashboard(c, w, item.carrier, item.tier)
+    data = dashboard(c, w, item.carrier, item.tier, item.kind)
     value = estimate_savings(
         data["cases"],
         billing=item.billing_reduction,
@@ -427,6 +498,7 @@ def scenario(item: Scenario, revision: int, w=W, c=DB):
             "orphan_reduction": item.orphan_reduction,
             "carrier": item.carrier,
             "tier": item.tier,
+            "kind": item.kind,
         },
     }
 
@@ -449,7 +521,9 @@ def transition(c, w, revision, entity, item):
     prior = (
         sql(
             c,
-            "select action from audit where w=:w and entity=:i order by seq desc limit 1",
+            """select action from audit where w=:w and entity=:i
+               and dataset=(select dataset::text from workspace where id=:w)
+               order by seq desc limit 1""",
             w=w,
             i=entity,
         ).scalar()

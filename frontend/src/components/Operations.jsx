@@ -1,31 +1,48 @@
 import React, { useState, useEffect } from "react";
 import { api, usd } from "../lib/api";
 
-export function Recovery({ r, cases, revision }) {
+export function Recovery({ r, cases, revision, filters = {} }) {
   const m = r.recovery;
   const [rates, set] = useState({
     "Billing overcharge": 0,
     "SLA breach": 0,
     "Orphan or conflict": 0,
   });
-  if (!m) return null;
-  const [estimate, setEstimate] = useState("0.00"),
-    [pending, setPending] = useState(false);
+  const [estimate, setEstimate] = useState(null),
+    [pending, setPending] = useState(false),
+    [failed, setFailed] = useState("");
+  const { carrier = "", tier = "", kind = "" } = filters;
   useEffect(() => {
+    if (!m) return;
     let active = true;
-    setPending(true);
-    api("/scenario?revision=" + revision, {
-      billing_reduction: rates["Billing overcharge"],
-      sla_reduction: rates["SLA breach"],
-      orphan_reduction: rates["Orphan or conflict"],
-    })
-      .then((x) => active && setEstimate(x.estimated_savings))
-      .catch(() => active && setEstimate("0.00"))
-      .finally(() => active && setPending(false));
+    const timer = setTimeout(() => {
+      setPending(true);
+      setFailed("");
+      api("/scenario?revision=" + revision, {
+        billing_reduction: rates["Billing overcharge"],
+        sla_reduction: rates["SLA breach"],
+        orphan_reduction: rates["Orphan or conflict"],
+        carrier,
+        tier,
+        kind,
+      })
+        .then((x) => {
+          if (active) setEstimate(x.estimated_savings);
+        })
+        .catch((e) => {
+          if (active) {
+            setEstimate(null);
+            setFailed(e.message || "Calculation failed");
+          }
+        })
+        .finally(() => active && setPending(false));
+    }, 250);
     return () => {
       active = false;
+      clearTimeout(timer);
     };
-  }, [rates, revision]);
+  }, [rates, revision, carrier, tier, kind, m]);
+  if (!m) return null;
   return (
     <>
       <section>
@@ -36,6 +53,8 @@ export function Recovery({ r, cases, revision }) {
             "approved",
             "disputed",
             "recovered",
+            "operator_recorded",
+            "source_confirmed",
             "prevented",
             "remaining",
           ].map((k) => (
@@ -60,12 +79,16 @@ export function Recovery({ r, cases, revision }) {
         </div>
       </section>
       <section>
-        <h2>Potential savings · {pending ? "Calculating…" : usd(estimate)}</h2>
+        <h2>
+          Potential savings ·{" "}
+          {pending ? "Calculating…" : failed ? "Unavailable" : usd(estimate)}
+        </h2>
         <p>
           Estimate the effect of reducing outstanding exposure. The backend
           calculates this with Decimal; these assumptions do not update the
           ledger.
         </p>
+        {failed && <p role="alert">{failed}</p>}
         {Object.entries(rates).map(([k, v]) => (
           <label key={k}>
             {k} · {v}%

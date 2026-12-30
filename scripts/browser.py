@@ -9,7 +9,7 @@ with sync_playwright() as p:
     page.set_default_timeout(7000)
     errors = []
     page.on("pageerror", lambda e: (print(e), errors.append(str(e))))
-    page.goto("http://127.0.0.1:5173")
+    page.goto(os.getenv("APP_URL", "http://localhost:5173"))
 
     def click(label):
         page.get_by_role("button", name=label, exact=True).first.click()
@@ -94,6 +94,11 @@ with sync_playwright() as p:
         ("What the orphan records say", "6 records have no matching"),
         ("what to do now", "Check the unmatched bills"),
         ("who are you", "SwiftShip’s operations assistant"),
+        ("What is SLA", "Service Level Agreement"),
+        ("what is this sla actually explain that term", "Service Level Agreement"),
+        ("What is our SLA breach rate", "eligible orders breached"),
+        ("Tell me a joke about football", "scoped to the SwiftShip Control Tower"),
+        ("this is f***u***c***k", "Please rephrase your question professionally"),
     ]:
         page.get_by_label("Question").fill(question)
         click("Send")

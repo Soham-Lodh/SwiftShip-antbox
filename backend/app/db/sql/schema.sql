@@ -3,7 +3,7 @@ create extension if not exists vector with schema extensions;
 create schema if not exists swiftship;
 revoke all on schema swiftship from public;
 set local search_path = swiftship, extensions, public;
-create table if not exists workspace(id uuid primary key, revision int not null default 0, fingerprint text, asof timestamptz, touched timestamptz default now());
+create table if not exists workspace(id uuid primary key, revision int not null default 0, fingerprint text, asof timestamptz, touched timestamptz default now(), dataset uuid not null default gen_random_uuid());
 create table if not exists batches(id bigint generated always as identity primary key,w uuid references workspace on delete cascade,created timestamptz default now(), mode text, revision int, summary jsonb);
 create table if not exists files(w uuid references workspace on delete cascade, source text, digest text, body bytea,primary key(w,source));
 create table if not exists raw(w uuid references workspace on delete cascade, n int, source text, line int, payload jsonb not null, correction jsonb, primary key(w,n));

@@ -12,7 +12,7 @@ import {
   Cell,
 } from "recharts";
 import { usd } from "../lib/api";
-const colors = ["#fca311", "#e5e5e5", "#14213d", "#ffffff"];
+const colors = ["#F24D5C", "#99CFA4", "#07160A", "#99CFA4"];
 export function Charts({ r, filter }) {
   const points = (rows) => rows.map((x) => ({ ...x, plot: Number(x.value) }));
   return (
@@ -43,12 +43,12 @@ export function Charts({ r, filter }) {
                   tickLine={false}
                 />
                 <Tooltip
-                  cursor={{ fill: "#14213d" }}
+                  cursor={{ fill: "#07160A" }}
                   contentStyle={{
-                    background: "#000000",
-                    borderColor: "#14213d",
+                    background: "#030804",
+                    borderColor: "#07160A",
                   }}
-                  itemStyle={{ color: "#ffffff" }}
+                  itemStyle={{ color: "#99CFA4" }}
                   formatter={(v) => [usd(v), "At risk"]}
                 />
                 <Bar
@@ -87,7 +87,7 @@ export function Charts({ r, filter }) {
             <PieChart>
               <Pie
                 isAnimationActive={false}
-                stroke="#000000"
+                stroke="#030804"
                 data={points(r.types)}
                 dataKey="plot"
                 innerRadius={59}
@@ -101,9 +101,9 @@ export function Charts({ r, filter }) {
                 ))}
               </Pie>
               <Tooltip
-                cursor={{ fill: "#14213d" }}
-                contentStyle={{ background: "#000000", borderColor: "#14213d" }}
-                itemStyle={{ color: "#ffffff" }}
+                cursor={{ fill: "#07160A" }}
+                contentStyle={{ background: "#030804", borderColor: "#07160A" }}
+                itemStyle={{ color: "#99CFA4" }}
                 formatter={usd}
               />
             </PieChart>

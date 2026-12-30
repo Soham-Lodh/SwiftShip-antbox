@@ -28,3 +28,48 @@ jobs:
       - run: pip install -r backend/requirements.lock
       - run: cd backend && python -m alembic upgrade head && python scripts/independent_audit.py && python -m pytest -q
       - run: cd frontend && npm ci && npm run lint && npm test && npm run build
+  browser:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: ci_only
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:ci_only@localhost:5432/postgres
+      RUN_DB_TESTS: '0'
+      AI_ENABLED: 'false'
+      CORS_ORIGINS: 'http://localhost:5173,http://127.0.0.1:5173'
+      APP_URL: 'http://127.0.0.1:5173'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: pip install -r backend/requirements.lock && pip install playwright==1.66.1 && python -m playwright install --with-deps chromium
+      - run: cd frontend && npm ci
+      - run: cd backend && python -m alembic upgrade head
+      - name: Start servers and run browser smoke
+        run: |
+          cd backend
+          python -m uvicorn main:app --host 127.0.0.1 --port 8000 &
+          cd ../frontend
+          npm run dev -- --host 127.0.0.1 --port 5173 &
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8000/api/ready >/dev/null && curl -sf http://127.0.0.1:5173 >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8000/api/ready >/dev/null
+          curl -sf http://127.0.0.1:5173 >/dev/null
+          cd ..
+          python scripts/browser.py
+          python scripts/cases_browser.py

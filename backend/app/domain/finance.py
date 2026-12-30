@@ -57,6 +57,7 @@ def reconcile(records, at, conflicts):
             claim=D(0),
             duplicate=False,
             case_key=None,
+            credit_ids=None,
         ):
             inv = b or next(
                 (x for x in bills if x["transaction_type"] == "CarrierCharge"), None
@@ -101,6 +102,11 @@ def reconcile(records, at, conflicts):
             )
             explain_case(item, erp, inv, track, rule, credit, claim, duplicate)
             if kind == BILL:
+                item["credit_ids"] = sorted(
+                    c["invoice_id"] for c in (credit_ids or [])
+                )
+                if amount is not None:
+                    item["gross_impact"] = cents(D(amount) + credit)
                 item["email"] = (
                     f"Subject: Review invoice {b['invoice_id']} for {oid}\n\nHello {carrier} billing team,\n\nWe received {invoiced}. {why}. Please review the USD {item['impact']} in dispute and send a corrected statement or supporting evidence within two business days.\n\nSwiftShip Finance"
                 )
@@ -157,6 +163,7 @@ def reconcile(records, at, conflicts):
         freight = []
         claims = []
         credits = defaultdict(D)
+        credit_rows = defaultdict(list)
         for b in bills:
             if b["invoice_date"] < erp["created_at"]:
                 issue(
@@ -193,6 +200,7 @@ def reconcile(records, at, conflicts):
                     and credits[k] + D(b["usd"]) <= amounts[k]
                 ):
                     credits[k] += D(b["usd"])
+                    credit_rows[k].append(b)
                 else:
                     issue(CONFLICT, "Credit requires verified linkage", b=b)
         for i, b in enumerate(freight):
@@ -215,6 +223,7 @@ def reconcile(records, at, conflicts):
                         credit=credit,
                         duplicate=bool(i and not cancelled),
                         case_key=["invoice", b.get("carrier_code"), b["invoice_id"], b["transaction_type"]],
+                        credit_ids=credit_rows[b["invoice_id"]],
                     )
             elif rate is None:
                 issue(CONFLICT, "Missing contracted rate", b=b)
@@ -227,6 +236,7 @@ def reconcile(records, at, conflicts):
                     b,
                     credit=credit,
                     case_key=["invoice", b.get("carrier_code"), b["invoice_id"], b["transaction_type"]],
+                    credit_ids=credit_rows[b["invoice_id"]],
                 )
         delivered = next((e for e in track if e["status"] == "Delivered"), None)
         if cancelled:

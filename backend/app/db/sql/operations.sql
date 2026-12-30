@@ -14,8 +14,9 @@ create table if not exists swiftship.settlements (
  amount numeric(20,2) not null check(amount>=0), proof text not null,
  verification text not null default 'Operator recorded' check(verification in ('Operator recorded','Source confirmed')),
  source_id text,
- created timestamptz not null default now(), unique(w,proof)
+ created timestamptz not null default now()
 );
+create unique index if not exists settlements_proof_scope on swiftship.settlements(w,dataset,proof);
 create index if not exists by_case_recovery on swiftship.settlements(w,entity);
 create table if not exists swiftship.changes (
  w uuid references swiftship.workspace on delete cascade, revision int, mode text not null,

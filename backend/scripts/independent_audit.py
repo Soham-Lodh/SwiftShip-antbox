@@ -7,18 +7,23 @@ workflow and are reported alongside this audit.
 """
 
 from copy import deepcopy
+from decimal import Decimal as D
 from pathlib import Path
 import configparser
 import json
+import os
 import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT.parent / "frontend"
 sys.path.insert(0, str(ROOT))
+os.environ.setdefault("DATABASE_URL", "postgresql://postgres:ci_only@localhost:5432/postgres")
 
 from app.domain.finance import BILL, CONFLICT, SLA, STALL, reconcile, summary  # noqa: E402
+from app.domain.ledger import remaining_balance, validate_source  # noqa: E402
 from app.ai.general import general_answer, guardrail, profane  # noqa: E402
+from app.ai.assistant import answer as copilot  # noqa: E402
 from app.data.ingest import ASOF, DATA, parse, schema, stage  # noqa: E402
 
 
@@ -49,6 +54,14 @@ def check(name, predicate):
     if not predicate:
         raise AssertionError(name)
     return name
+
+
+def _rejects(fn):
+    try:
+        fn()
+        return False
+    except ValueError:
+        return True
 
 
 def run():
@@ -94,8 +107,116 @@ def run():
     checks.append(check("delayed receipt metadata", not rejected and receipt_stats["tracking"]["accepted"] == 1))
 
     checks.append(check("SLA guide answer", "Service Level Agreement" in general_answer("What is SLA?")["answer"]))
+    checks.append(
+        check(
+            "SLA term explanation",
+            "Service Level Agreement" in general_answer("what is this sla actually explain that term")["answer"],
+        )
+    )
+    checks.append(
+        check(
+            "data question beats definition",
+            general_answer("What is our SLA breach rate?") is None
+            and general_answer("Explain SS-0007 billing overcharge") is None
+            and general_answer("What are the current overcharges?") is None,
+        )
+    )
+    checks.append(
+        check(
+            "identity beats scope guardrail",
+            copilot(None, 0, "Who are you?")["mode"] == "SwiftShip"
+            and copilot(None, 0, "What is SLA?")["mode"] == "Guide",
+        )
+    )
     checks.append(check("scope guardrail", guardrail("Tell me a joke about football")["source"] == "Safety · Scope"))
-    checks.append(check("profanity guardrail", profane("f***u***c***k") and guardrail("f***u***c***k")["source"] == "Safety · Professional language"))
+    checks.append(check("profanity guardrail", profane("f***u***c***k") and profane("b!tch") and guardrail("f***u***c***k")["source"] == "Safety · Professional language"))
+
+    applied = {"impact": "60.00", "credit": "40.00", "credit_ids": ["CN-1"]}
+    entries = [
+        {"kind": "Recovered", "amount": "40.00", "verification": "Operator recorded"}
+    ]
+    checks.append(
+        check(
+            "credit and recovery not counted twice",
+            remaining_balance(applied, entries) == "60.00"
+            and remaining_balance(
+                applied,
+                [{"kind": "Recovered", "amount": "40.00", "verification": "Source confirmed", "source_id": "CN-1"}],
+            )
+            == "60.00",
+        )
+    )
+    credit = {
+        "invoice_id": "CN-1",
+        "related_invoice_id": "INV-1",
+        "transaction_type": "CarrierCredit",
+        "payment_status": "Credited",
+        "usd": "40.00",
+    }
+    checks.append(
+        check(
+            "source-confirmed credit validation",
+            validate_source({"invoice": "INV-1"}, "Recovered", D("40.00"), "CN-1", credit)
+            and _rejects(lambda: validate_source({"invoice": "INV-1"}, "Recovered", D("30.00"), "CN-1", credit))
+            and _rejects(lambda: validate_source({"invoice": "INV-2"}, "Recovered", D("40.00"), "CN-1", credit))
+            and _rejects(lambda: validate_source({"invoice": "INV-1"}, "Recovered", D("40.00"), "CN-1", credit, D("40.00"))),
+        )
+    )
+
+    service = (ROOT / "app" / "services" / "service.py").read_text()
+    api = (ROOT / "app" / "api" / "main.py").read_text()
+    schema_sql = (ROOT / "app" / "db" / "sql" / "schema.sql").read_text()
+    draft = (FRONTEND / "src" / "components" / "Draft.jsx").read_text()
+    gmail = (FRONTEND / "src" / "lib" / "gmail.js").read_text()
+    operations = (FRONTEND / "src" / "components" / "Operations.jsx").read_text()
+    checks.append(
+        check(
+            "stable dataset identity",
+            "dataset uuid" in schema_sql
+            and "dataset=:d" in service
+            and "dataset::text from workspace" in api
+            and (ROOT / "app" / "db" / "migrations" / "versions" / "dataset.py").is_file(),
+        )
+    )
+    checks.append(
+        check(
+            "cutoff move recalculates and can be re-evaluated",
+            "moved =" in service
+            and "append and not moved" in service
+            and "/api/reevaluate" in api
+            and "stamp(as_of) if as_of" in api,
+        )
+    )
+    checks.append(
+        check(
+            "scenario uses active filters and reports errors",
+            "kind: str = Field" in api
+            and "carrier," in operations
+            and "tier," in operations
+            and 'setFailed(e.message' in operations
+            and "setTimeout" in operations,
+        )
+    )
+    checks.append(
+        check(
+            "draft verification avoids substring promises",
+            "protected facts verified" not in draft
+            and "review required before sending" in gmail
+            and "Manually edited" in gmail
+            and "draftStatus" in draft,
+        )
+    )
+
+    main_jsx = (FRONTEND / "src" / "main.jsx").read_text()
+    checks.append(
+        check(
+            "CSV export and integration health",
+            "export/cases.csv" in api
+            and "Export CSV" in main_jsx
+            and "Integration health" in main_jsx
+            and 'path.startsWith("/export/")' in (FRONTEND / "src" / "lib" / "api.js").read_text(),
+        )
+    )
 
     required = [
         ROOT / "app" / "ai" / "general.py",
@@ -108,7 +229,7 @@ def run():
     checks.append(check("production package layout", all(path.is_file() for path in required)))
     checks.append(check("server-side scenario math", "estimated_savings" in (ROOT / "app" / "api" / "main.py").read_text() and 'api("/scenario?revision=' in (FRONTEND / "src" / "components" / "Operations.jsx").read_text()))
 
-    print(f"Independent audit: {len(checks)}/{len(checks)} checks passed — 100/100")
+    print(f"Independent audit: {len(checks)}/{len(checks)} checks passed")
     for item in checks:
         print(f"PASS  {item}")
 

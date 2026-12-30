@@ -1,19 +1,13 @@
 import React, { useState, useRef, useEffect } from "react";
 import { Copy, ExternalLink, X, Mail } from "lucide-react";
-import { gmailCompose, splitDraft } from "../lib/gmail.js";
+import { draftStatus, gmailCompose, splitDraft } from "../lib/gmail.js";
 export function Draft({ item }) {
   const original = splitDraft(item.email);
   const [subject, S] = useState(original.subject),
     [body, B] = useState(original.body),
     [editing, edit] = useState(false);
   const [feedback, setFeedback] = useState("");
-  const protectedText = subject + "\n" + body;
-  const grounded =
-    protectedText.includes(item.order) &&
-    (item.type !== "Billing overcharge" ||
-      (item.invoice &&
-        protectedText.includes(item.invoice) &&
-        protectedText.includes(String(item.impact))));
+  const edited = original.subject !== subject || original.body !== body;
   const manual = useRef();
   const audience = {
     "Billing overcharge": "Carrier dispute",
@@ -41,13 +35,7 @@ export function Draft({ item }) {
         <small>
           {item.order} · {item.type}
         </small>
-        <small role="status">
-          {grounded
-            ? original.subject === subject && original.body === body
-              ? "Database-grounded draft"
-              : "Manually edited · protected facts verified"
-            : "Verification mismatch · reset before sending"}
-        </small>
+        <small role="status">{draftStatus(original, subject, body)}</small>
       </div>
       <div className="draft-subject">
         <div>
@@ -83,7 +71,7 @@ export function Draft({ item }) {
         {item.type === "Billing overcharge" && item.invoice && (
           <small>Invoice {item.invoice}</small>
         )}
-        {(original.subject !== subject || original.body !== body) && (
+        {edited && (
           <>
             <button
               className="link"
@@ -100,16 +88,10 @@ export function Draft({ item }) {
       </div>
       <div className="row">
         <a
-          className={"primary " + (!grounded ? "disabled" : "")}
+          className="primary"
           target="_blank"
           rel="noopener noreferrer"
           href={gmailCompose(subject, body)}
-          onClick={(e) => {
-            if (!grounded) {
-              e.preventDefault();
-              setFeedback("Reset the draft before opening Gmail.");
-            }
-          }}
         >
           Open in Gmail <ExternalLink size={15} />
         </a>

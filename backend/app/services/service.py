@@ -6,6 +6,7 @@ from app.domain.finance import reconcile, summary, pdf
 from app.core.db import sql, text
 from fastapi import HTTPException
 from datetime import timedelta
+from uuid import uuid4
 
 
 def many(c, q, items):
@@ -13,14 +14,14 @@ def many(c, q, items):
         c.execute(text(q), items)
 
 
-def read(c, w, q):
-    return [dict(x) for x in sql(c, q, w=w).mappings()]
+def read(c, w, q, **p):
+    return [dict(x) for x in sql(c, q, w=w, **p).mappings()]
 
 
 def current(c, w, rev=None, lock=False):
     x = sql(
         c,
-        "select revision,asof,fingerprint from workspace where id=:w"
+        "select revision,asof,fingerprint,dataset from workspace where id=:w"
         + (" for update" if lock else ""),
         w=w,
     ).first()
@@ -46,7 +47,7 @@ def log(c, w, rev, entity, action, prior, note):
     sql(
         c,
         """insert into audit(w,dataset,revision,entity,action,prior,note)
-           values(:w,(select fingerprint from workspace where id=:w),:r,:e,:a,:p,:n)""",
+           values(:w,(select dataset::text from workspace where id=:w),:r,:e,:a,:p,:n)""",
         w=w,
         r=rev,
         e=entity,
@@ -66,15 +67,18 @@ def publish(
     simulate=False,
     preview=False,
     append=None,
+    reevaluate=False,
     progress=lambda _: None,
 ):
     old = current(c, w, rev, True)
+    base_at = stamp(old.asof.isoformat()) if old.revision else ASOF
     if at is None:
-        at = old.asof.isoformat() if old.revision else ASOF
+        at = base_at
     else:
         at = stamp(at)
-        if old.revision and at < old.asof.isoformat():
+        if old.revision and at < base_at:
             raise ValueError("Analysis time cannot move backwards")
+    moved = bool(old.revision) and at != base_at
     progress("Reading source files")
     raw = []
     if files:
@@ -171,7 +175,7 @@ def publish(
                     ("erp", 2, dict(erp, orderId=order + "-X", order_value="invalid")),
                 ]
             )
-        else:
+        elif repair:
             mode = "Replay"
             n, p = repair
             require("\\u0000" not in json.dumps(p), "Unsupported null character")
@@ -182,6 +186,10 @@ def publish(
                 "Record already corrected or unavailable",
             )
             raw[n] = (*raw[n][:2], p)
+        elif reevaluate:
+            mode = "Re-evaluation"
+        else:
+            raise ValueError("Nothing to replay")
     require(len(raw) <= 15500, "Workspace row limit exceeded")
     progress("Validating fields and duplicate IDs")
     valid, bad, stats, fp = stage([(i, s, r) for i, (s, _, r) in enumerate(raw)], at)
@@ -201,13 +209,14 @@ def publish(
         if e.startswith("Conflicting ")
     }
     progress("Matching shipments and invoices")
-    if append:
+    if append and not moved and not reevaluate:
         cases, orders = affected(c, w, valid, at, conflicts)
     else:
         cases, orders = reconcile(
             ((v["s"], json.loads(v["p"])) for v in valid), at, conflicts
         )
     rev += 1
+    dataset = str(uuid4()) if files else old.dataset
     for table in ["canonical", "quarantine", "cases", "knowledge"] + (
         ["raw", "files", "source_batches"] if files else []
     ):
@@ -306,11 +315,12 @@ def publish(
     )
     sql(
         c,
-        "update workspace set revision=:r,asof=:a,fingerprint=:f,touched=now() where id=:w",
+        "update workspace set revision=:r,asof=:a,fingerprint=:f,dataset=:d,touched=now() where id=:w",
         w=w,
         r=rev,
         a=at,
         f=fp,
+        d=dataset,
     )
     progress("Verifying saved report")
     stored = sql(
@@ -333,22 +343,20 @@ def dashboard(c, w, carrier="", tier="", kind=""):
     snap = sql(c, "select snapshot from reports where w=:w", w=w).scalar()
     cases = [r[0] for r in sql(c, "select payload from cases where w=:w", w=w)]
     cases.sort(key=lambda v: (-D(v["impact"] or "-1"), v["id"]))
+    dataset = str(x.dataset)
     audit = read(
         c,
         w,
-        "select * from audit where w=:w and dataset=(select fingerprint from workspace where id=:w) order by seq desc",
+        "select * from audit where w=:w and dataset=:d order by seq desc",
+        d=dataset,
     )
-    # Action state follows stable case IDs across a dirty-feed simulation or
-    # incremental revision. The response still exposes only the active
-    # dataset's audit rows, while historical state remains enforceable.
-    all_audit = read(c, w, "select * from audit where w=:w order by seq desc")
-    states = {a["entity"]: a["action"] for a in reversed(all_audit)}
+    states = {a["entity"]: a["action"] for a in reversed(audit)}
     for v in cases:
         v["state"] = states.get(v["id"], "Open")
         v["email"] = draft_for(v)
     orders = snap["orders"]
     report = summary(cases, orders, snap["report"]["stats"], carrier, tier, kind)
-    ledger.enrich(c, w, cases, all_audit)
+    ledger.enrich(c, w, cases, audit)
     selected = [
         v
         for v in cases
@@ -376,9 +384,7 @@ def dashboard(c, w, carrier="", tier="", kind=""):
             "select revision,mode,before_usd,after_usd from changes where w=:w order by revision desc limit 20",
         ),
         revision=x.revision,
-        dataset=sql(
-            c, "select max(revision) from batches where w=:w and mode='Import'", w=w
-        ).scalar(),
+        dataset=dataset,
         asof=x.asof,
         report=report,
         carriers=sorted({v["carrier"] for v in orders + cases}),

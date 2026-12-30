@@ -21,7 +21,7 @@ with sync_playwright() as p:
             content_type="text/html", body="Compose navigation intercepted"
         ),
     )
-    page.goto("http://127.0.0.1:5173")
+    page.goto(os.getenv("APP_URL", "http://localhost:5173"))
 
     def click(name):
         page.get_by_role("button", name=name, exact=True).first.click()
@@ -51,7 +51,13 @@ with sync_playwright() as p:
             ("Copy draft", "Subject: " + subject + "\n\n" + body),
         ]:
             dialog.get_by_text(label, exact=True).click()
-            assert page.evaluate("navigator.clipboard.readText()") == expected
+            expect(dialog.locator("[aria-live=polite]")).to_contain_text("copied")
+            actual = page.evaluate("navigator.clipboard.readText()")
+            assert actual.replace("\r\n", "\n") == expected.replace("\r\n", "\n"), (
+                label,
+                repr(actual),
+                repr(expected),
+            )
         with page.expect_popup() as tab:
             dialog.get_by_text("Open in Gmail").click()
         gmail = tab.value

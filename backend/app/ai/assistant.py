@@ -10,7 +10,7 @@ from app.services.service import current, dashboard
 from app.services.correspondence import guidance
 from app.services.insights import explain, wants_action
 from app.domain.finance import BILL, SLA, STALL, CONFLICT
-from app.ai.general import general_answer, guardrail
+from app.ai.general import general_answer, guardrail, profane
 
 
 def options(k):
@@ -215,8 +215,10 @@ def select(provider, q, facts):
 
 
 def answer(w, rev, q, history=None):
-    safety = guardrail(q)
-    if safety:
+    # Intent order: profanity, identity, general definitions, workspace scope,
+    # then report/order analytics. Definitions never shadow data questions.
+    if profane(q):
+        safety = guardrail(q)
         safety["revision"] = rev
         return safety
     if re.fullmatch(
@@ -225,7 +227,7 @@ def answer(w, rev, q, history=None):
         re.I,
     ):
         return dict(
-            answer="I’m SwiftShip’s operations assistant. I can summarize your report, trace an order across tracking and billing, explain unmatched records, or recommend what to check next. I don’t send emails or approve payments.",
+            answer="I’m SwiftShip’s operations assistant. I can explain SLA, billing, tracking, quarantine, recovery and policy terms, summarize your report, trace an order across tracking and billing, explain unmatched records, or recommend what to check next. I don’t send emails or approve payments.",
             revision=rev,
             mode="SwiftShip",
             cases=[],
@@ -235,6 +237,10 @@ def answer(w, rev, q, history=None):
     if general:
         general["revision"] = rev
         return general
+    safety = guardrail(q)
+    if safety:
+        safety["revision"] = rev
+        return safety
     if not rev:
         raise ValueError("Import records before asking a question")
     history = history or []

@@ -25,7 +25,7 @@ export function Mark() {
       width="37"
       height="32"
       viewBox="0 0 40 32"
-      fill="#fca311"
+      fill="#F24D5C"
       aria-hidden="true"
     >
       <path d="M1 4H38L33 11H12L9 15H1L8 7H1ZM11 14H31L26 21H6ZM4 24H23L18 31H0Z" />

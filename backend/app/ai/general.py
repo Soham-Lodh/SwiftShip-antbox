@@ -6,68 +6,97 @@ from app.core.policy import POLICY
 
 
 PROFANITY = {
-    "ass", "bastard", "bitch", "crap", "damn", "fuck", "fucking",
-    "hell", "idiot", "shit", "stupid", "wtf",
+    "arse", "ass", "asshole", "bastard", "bitch", "bullshit", "crap", "cunt",
+    "damn", "dick", "fuck", "fucked", "fucker", "fucking", "hell", "idiot",
+    "moron", "motherfucker", "piss", "prick", "retard", "shit", "shitty",
+    "slut", "stupid", "twat", "wanker", "whore", "wtf",
 }
 
 ALLOWED_TERMS = {
     "swiftship", "sla", "service level", "breach", "billing", "invoice",
-    "overcharge", "stalled", "shipment", "orphan", "conflict", "quarantine",
-    "erp", "tracking", "carrier", "refund", "credit", "exposure", "risk",
-    "recovery", "reconcile", "reconciliation", "dataset", "upload", "csv",
-    "json", "copilot", "dashboard", "policy", "enterprise", "standard",
-    "webhook", "duplicate", "event", "order", "report", "exception", "data",
-    "help", "hi", "hello", "hey", "what can you do", "assignment",
-    "requirement", "requirements", "must have", "must-have", "acceptance",
-    "stretch", "test", "testing", "login", "api key", "prompt",
+    "overcharge", "stalled", "stall", "shipment", "orphan", "conflict",
+    "quarantine", "erp", "tracking", "carrier", "refund", "credit", "exposure",
+    "risk", "recovery", "recovered", "prevented", "reconcile",
+    "reconciliation", "dataset", "upload", "import", "csv", "json", "copilot",
+    "assistant", "dashboard", "policy", "enterprise", "standard", "webhook",
+    "duplicate", "idempotency", "idempotent", "event", "order", "report",
+    "exception", "data", "help", "hi", "hello", "hey", "what can you do",
+    "assignment", "requirement", "requirements", "must have", "must-have",
+    "acceptance", "stretch", "test", "testing", "login", "api key", "prompt",
     "total", "final", "analysis", "worst", "reduce", "compare", "action",
     "next", "do now", "matching", "performance", "eligible", "breached",
+    "handover", "deliverable", "deliverables", "video", "walkthrough",
+    "deployment", "deploy", "audit", "ledger", "settlement", "resolution",
+    "escalate", "dispute", "draft", "email", "currency", "fx", "tolerance",
+    "penalty", "schema", "field", "fields", "format", "timezone", "utc",
 }
+
+DATA_MARKERS = re.compile(
+    r"\b(?:our|current|currently|now|latest|report|rate|how many|how much|"
+    r"count|total|largest|top|show|worst|compare|performance|this workspace|"
+    r"this revision|for the last|for this|analysis|final|summary|fixes?|next|"
+    r"action|do now|records? say|data health)\b"
+)
+ID_MARKER = re.compile(r"\b(?:ss|rp|feed)-[\w-]+\b", re.I)
 
 
 def _normal(text):
     replacements = str.maketrans(
-        {"@": "a", "0": "o", "1": "i", "3": "e", "4": "a", "$": "s", "5": "s"}
+        {
+            "@": "a", "0": "o", "1": "i", "3": "e", "4": "a", "$": "s",
+            "5": "s", "!": "i", "|": "i", "7": "t",
+        }
     )
     return re.sub(r"[^a-z0-9]+", " ", text.lower().translate(replacements)).strip()
 
 
 def profane(text):
-    normalized = _normal(text)
-    if any(word in PROFANITY for word in normalized.split()):
-        return True
-    raw = str(text).lower()
-    return any(
-        re.search(pattern, raw)
-        for pattern in (
-            r"\bf[^a-z0-9]{0,5}u[^a-z0-9]{0,5}c[^a-z0-9]{0,5}k\b",
-            r"\bs[^a-z0-9]{0,5}h[^a-z0-9]{0,5}i[^a-z0-9]{0,5}t\b",
-            r"\bb[^a-z0-9]{0,5}i[^a-z0-9]{0,5}t[^a-z0-9]{0,5}c[^a-z0-9]{0,5}h\b",
-        )
+    raw = str(text).lower().translate(
+        str.maketrans({"@": "a", "0": "o", "1": "i", "3": "e", "4": "a", "$": "s", "5": "s", "!": "i", "|": "i", "7": "t"})
     )
+    for word in PROFANITY:
+        pattern = r"(?<![a-z0-9])" + r"[^a-z0-9]{0,8}".join(
+            re.escape(letter) for letter in word
+        ) + r"(?![a-z0-9])"
+        if re.search(pattern, raw):
+            return True
+    return False
 
 
 def _result(answer, topic):
     return {"answer": answer, "mode": "Guide", "source": topic, "cases": []}
 
 
-def general_answer(text):
-    """Return a general answer when the user asks about SwiftShip concepts."""
-    q = _normal(text)
-    definition = bool(
+def _definitional(q):
+    return bool(
         re.search(
-            r"\bwhat is\b|\bwhat are\b|\bwhat does\b|\bdefine\b|\bmeaning of\b|\bexplain\b|\blist\b",
+            r"\b(?:what is|what are|what does|what do you mean|define|definition|"
+            r"meaning of|explain|list|describe|tell me about|difference between|"
+            r"how does .* work|how to|why does|why do)\b",
             q,
         )
     )
+
+
+def _is_data_question(text, q):
+    return bool(ID_MARKER.search(str(text)) or DATA_MARKERS.search(q))
+
+
+def general_answer(text):
+    """Return a general answer for definitions, not for workspace data."""
+    q = _normal(text)
+    if _is_data_question(text, q):
+        return None
+    definition = _definitional(q)
     if not definition:
         return None
-    if re.search(r"\bsla\b", q):
+
+    if re.search(r"\bsla\b|service level agreement", q):
         return _result(
             "SLA means Service Level Agreement. It is the delivery promise agreed with a customer, such as a promised delivery date or window. In SwiftShip, an SLA breach means a valid shipment was delivered after its promise, or is still undelivered after the promise has passed. The demo applies the configured Enterprise or Standard penalty and keeps the exact order, promise, and tracking evidence beside the calculation.",
             "Guide · SLA definition",
         )
-    if re.search(r"billing overcharge|overcharge", q):
+    if re.search(r"billing overcharge|overcharge|dispute", q):
         return _result(
             "A billing overcharge is a carrier charge that is higher than the contracted freight rate beyond the configured tolerance, or a charge that is not allowed because the shipment was cancelled or billed more than once. SwiftShip calculates the disputable amount from normalized invoice and contract values; it does not ask the AI to estimate it.",
             "Guide · Billing definition",
@@ -92,24 +121,39 @@ def general_answer(text):
             "Exposure is the exact, evidence-backed amount currently identified as potentially recoverable or payable under the configured synthetic policy. It is not the same as cash already lost, recovered, or saved. SwiftShip calculates exposure in Python with Decimal and labels unsupported cases as unpriced.",
             "Guide · Financial exposure",
         )
-    if re.search(r"recovery|recovered|prevented", q):
+    if re.search(r"recovery|recovered|prevented|settlement", q):
         return _result(
-            "Recovery is money confirmed or claimed after an exception is investigated. SwiftShip separates operator-recorded outcomes from source-confirmed outcomes, and a resolved case is not automatically counted as recovered cash.",
+            "Recovery is money confirmed or claimed after an exception is investigated. SwiftShip separates operator-recorded outcomes from source-confirmed outcomes. A source-confirmed recovery must match a credited carrier credit for the disputed invoice, and one credit cannot be counted twice. A resolved case is not automatically counted as recovered cash.",
             "Guide · Recovery",
         )
-    if re.search(r"erp|tracking|billing|three systems|data source", q):
+    if re.search(r"erp|tracking|billing|three systems|data sources?|what is data", q):
         return _result(
             "SwiftShip reconciles three sources: ERP orders provide promises, customer tiers, carriers, values and contracted rates; carrier tracking provides shipment events and statuses; billing provides charges, credits and refund claims. The pipeline parses, normalizes, deduplicates, quarantines, reconciles, calculates, and publishes a report.",
             "Guide · Data sources",
         )
-    if re.search(r"replacement|replace dataset|upload", q):
+    if re.search(r"replacement|replace dataset|dataset|upload|import", q):
         return _result(
-            "A replacement validates the new three-source batch before publishing it. A failed replacement leaves the active report intact. A successful replacement starts a fresh active analysis, clears active operational records for that dataset, and retains sanitized batch and financial history so previous decisions are not silently erased.",
+            "A replacement validates the new three-source batch before publishing it. A failed replacement leaves the active report intact. A successful replacement starts a new dataset identity, clears active operational records for that dataset, and retains isolated batch and financial history so previous decisions are not mixed with the new data. Incremental updates keep the same dataset identity.",
             "Guide · Dataset lifecycle",
         )
-    if re.search(r"copilot|ai|assistant", q):
+    if re.search(r"idempoten|duplicate|webhook|delayed", q):
         return _result(
-            "The Copilot can explain SwiftShip concepts, summarize verified report facts, inspect an order, describe exception evidence, compare supported carrier metrics, and suggest operational next steps. It cannot execute arbitrary SQL, change financial facts, approve actions, or invent unsupported totals. When Gemini is unavailable, deterministic report and guide answers remain available.",
+            "Idempotency means the same request is applied once. Uploads, appends, webhooks, replays and case actions send an Idempotency-Key; a retry with the same key and inputs returns the saved receipt, while different inputs with that key are rejected. Duplicate source rows are deduplicated, and contradictory duplicate IDs are quarantined with an exact reason. Delayed receipt timestamps do not change the event time used by reconciliation.",
+            "Guide · Idempotency and duplicates",
+        )
+    if re.search(r"audit|action|escalat|resolved|approve", q):
+        return _result(
+            "Case actions are Escalate, Mark Resolved and Approve dispute. Each action checks the expected prior state, writes an immutable audit row with the current dataset identity, and never counts resolution as recovered cash. Only billing cases can approve a dispute, and Resolved is terminal.",
+            "Guide · Actions and audit",
+        )
+    if re.search(r"draft|email|correspondence|dispute letter|gmail", q):
+        return _result(
+            "SwiftShip prepares two kinds of drafts: a carrier dispute for billing overcharges and a customer update for SLA or stalled shipments. Conflict cases get an internal verification request. Drafts use database facts, open in Gmail compose without a recipient, and are never sent by the app. Edited drafts are labelled for manual review.",
+            "Guide · Correspondence",
+        )
+    if re.search(r"copilot|assistant|\bai\b", q):
+        return _result(
+            "The Copilot can explain SwiftShip concepts, summarize verified report facts, inspect an order, describe exception evidence, compare supported carrier metrics, and suggest operational next steps. It cannot execute arbitrary SQL, change financial facts, approve actions, or invent unsupported totals. It refuses profanity and unrelated requests. When Gemini is unavailable, deterministic report and guide answers remain available.",
             "Guide · Copilot",
         )
     if re.search(r"policy|tolerance|penalty|currency|fx|48 hour", q):
@@ -117,13 +161,18 @@ def general_answer(text):
             f"The current synthetic policy uses USD as the base currency, configured FX rates, a {POLICY['stall_hours']}-hour stall threshold, a USD {POLICY['tolerance']} billing tolerance, and tier-specific SLA penalties. These are demo assumptions, not real SwiftShip contracts, and the applied policy version is shown with each report.",
             "Guide · Policy",
         )
-    if re.search(r"dashboard|report|what can you do|help", q):
+    if re.search(r"handover|deliverable|video|walkthrough|public url|deployment|deploy", q):
         return _result(
-            "SwiftShip shows total quantified exposure, SLA performance, overcharges, quarantine, carrier and exception breakdowns, ranked fixes, evidence drilldown, drafts, replay, audit actions, and supported Copilot answers. Ask for a definition, an exact order ID, a report total, a carrier comparison, or the next operational action.",
+            "The assignment deliverables are the public repository, the public live application, a candidate-written CUSTOMER_HANDOVER.md, and an optional candidate-recorded walkthrough. The handover must cover diagnosis, monthly opportunity, Day 1 and 30-day plan, incident runbook, and measurable KPIs. Deployment notes are in the README; the handover document, public URL and video are submission tasks outside the application code.",
+            "Guide · Assignment deliverables",
+        )
+    if re.search(r"dashboard|report|what can you do|what do you do|help|start", q):
+        return _result(
+            "SwiftShip shows total quantified exposure, SLA performance, overcharges, quarantine, carrier and exception breakdowns, ranked fixes, evidence drilldown, drafts, replay, audit actions, and supported Copilot answers. Start by uploading or choosing the sample ERP, tracking and billing files, set the analysis cutoff, validate, then generate the report. Ask for a definition, an exact order ID, a report total, a carrier comparison, or the next operational action.",
             "Guide · Getting started",
         )
     if re.search(
-        r"assignment|requirement|must have|must-have|acceptance|stretch|testing|test suite|login|api key",
+        r"assignment|requirement|must have|must-have|acceptance|stretch|test|testing|login|api key",
         q,
     ):
         return _result(
@@ -135,6 +184,16 @@ def general_answer(text):
             "Useful prompts include: ‘What is SLA?’, ‘Show total exposure’, ‘What do the orphan records say?’, ‘Compare carriers’, ‘Which Enterprise shipments breached?’, ‘What should I do next?’, ‘Explain SS-0007’, and ‘How does quarantine work?’. I stay within SwiftShip operations and refuse profanity or unrelated requests.",
             "Guide · Suggested questions",
         )
+    if re.search(r"swiftship|control tower", q):
+        return _result(
+            "SwiftShip Control Tower is a logistics financial intelligence and exception resolution application. It reconciles ERP orders, carrier tracking and billing records, calculates exact potential exposure, and turns the result into prioritized operational actions, evidence-backed diagnoses and correspondence drafts.",
+            "Guide · Product overview",
+        )
+    if any(term in q for term in ALLOWED_TERMS):
+        return _result(
+            "I can explain SwiftShip concepts such as SLA, billing overcharge, stalled shipment, orphan or conflict, quarantine, exposure, recovery, policy, datasets, idempotency, audit actions, correspondence and the assignment requirements. Ask about one of these, or ask a report question such as ‘What is the final analysis?’.",
+            "Guide · Topics",
+        )
     return None
 
 
@@ -142,8 +201,13 @@ def in_scope(text):
     q = _normal(text)
     return (
         any(term in q for term in ALLOWED_TERMS)
-        or bool(re.search(r"\b(?:ss|rp|feed)-[\w-]+\b", q))
-        or bool(re.search(r"\b(?:what about|same|also|those|that|this|them|it|its)\b", q))
+        or bool(ID_MARKER.search(q))
+        or bool(
+            re.search(
+                r"\b(?:what about|how about|explain that|tell me more|what else|same|those|them|also|and|why)\b",
+                q,
+            )
+        )
         or general_answer(text) is not None
     )
 
