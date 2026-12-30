@@ -438,3 +438,34 @@ def test_same_question_shares_only_inflight_work():
         assert all(f.result() == "ok" for f in jobs)
     assert len(executions) == 1
     assert not writes._flights
+
+
+@pytest.mark.skipif(os.getenv("RUN_DB_TESTS") != "1", reason="isolated PostgreSQL")
+def test_case_drafts_and_explanations(monkeypatch):
+    from fastapi.testclient import TestClient
+    from main import app
+
+    monkeypatch.setenv("AI_ENABLED", "false")
+    client = TestClient(app)
+    client.headers.update(
+        {"X-Workspace": client.post("/api/workspaces").json()["workspace"]}
+    )
+    assert client.post(
+        "/api/import?revision=0&confirm=true", files=sample("dirty")
+    ).is_success
+    data = client.get("/api/dashboard").json()
+    assert len(data["cases"]) == 122
+    for item in data["cases"]:
+        subject, body = item["email"].split("\n\n", 1)
+        assert (
+            subject.startswith("Subject: ")
+            and item["order"] in subject
+            and body.strip()
+        )
+        if item["type"] in (SLA, STALL):
+            assert "USD" not in body
+        if item["type"] == CONFLICT:
+            assert "Operations team" in body
+    for item in data["report"]["top"]:
+        response = client.post("/api/diagnosis/" + item["id"] + "?revision=1").json()
+        assert item["order"] in response["text"] and "Next step:" in response["text"]

@@ -1,4 +1,5 @@
 from ingest import *
+from correspondence import draft_for
 from finance import reconcile, summary, pdf
 from db import sql, text
 from fastapi import HTTPException
@@ -282,6 +283,7 @@ def dashboard(c, w, carrier="", tier="", kind=""):
     states = {a["entity"]: a["action"] for a in reversed(audit)}
     for v in cases:
         v["state"] = states.get(v["id"], "Open")
+        v["email"] = draft_for(v)
     orders = snap["orders"]
     report = summary(cases, orders, snap["report"]["stats"], carrier, tier, kind)
     return dict(

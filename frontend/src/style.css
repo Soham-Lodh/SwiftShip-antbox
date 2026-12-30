@@ -1048,3 +1048,47 @@ aside.assistant {
     visibility: hidden;
   }
 }
+.draft-dialog {
+  max-height: 90dvh;
+  overflow: auto;
+}
+.draft {
+  overflow-wrap: anywhere;
+}
+.draft svg,
+.draft small[aria-live] {
+  color: var(--gold);
+}
+.draft .primary svg {
+  color: inherit;
+}
+.draft-subject {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 18px 0;
+  padding: 14px 0;
+  border-block: 1px solid var(--line);
+}
+.draft-body {
+  white-space: pre-wrap;
+  margin-bottom: 22px;
+  line-height: 1.65;
+}
+.case-tools {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-block: 8px 15px;
+}
+.draft-picker {
+  display: grid;
+  gap: 14px;
+}
+.draft-picker select {
+  width: 100%;
+  min-width: 0;
+}

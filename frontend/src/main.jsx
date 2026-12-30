@@ -24,6 +24,7 @@ const Charts = React.lazy(() =>
 );
 const Chat = React.lazy(() => import("./Chat"));
 import "./style.css";
+import { Draft, DraftDialog } from "./Draft";
 const nav = {
   Overview: LayoutDashboard,
   Exceptions: TriangleAlert,
@@ -47,6 +48,17 @@ function App() {
     [guide, G] = state(false);
   const [panel, setPanel] = state(false),
     [started, startChat] = state(false);
+  const [draft, showDraft] = state(null);
+  const [explanations, queue] = state([]);
+  function explain(item) {
+    S(null);
+    toggleChat(true);
+    queue((old) =>
+      old.some((t) => t.item.id === item.id && t.rev === rev)
+        ? old
+        : [...old, { item, rev }],
+    );
+  }
   const launcher = useRef(null);
   function toggleChat(value) {
     if (value) startChat(true);
@@ -401,12 +413,13 @@ function App() {
                     {page === "Reports" ? (
                       <Reports
                         key={rev}
-                        {...{ r, open, rev, run }}
+                        {...{ r, open, explain, showDraft }}
                         cases={d.cases}
                       />
                     ) : (
                       <Cases
                         key={JSON.stringify(filters) + page + d.revision}
+                        {...{ showDraft, explain }}
                         rows={d.cases}
                         open={open}
                         go={go}
@@ -468,6 +481,7 @@ function App() {
             {selected && (
               <Detail
                 key={selected.id}
+                explain={explain}
                 x={selected}
                 close={() => S(null)}
                 change={change}
@@ -489,6 +503,7 @@ function App() {
         {panel ? <X /> : <MessageCircle />}
         <span>SwiftShip assistant</span>
       </button>
+      {draft && <DraftDialog item={draft} close={() => showDraft(null)} />}
       {started && (
         <aside
           className="assistant"
@@ -503,7 +518,7 @@ function App() {
             <Chat
               key={d?.dataset ?? "empty"}
               dataset={d?.dataset}
-              {...{ rev, open, panel }}
+              {...{ rev, open, panel, explanations, queue }}
               close={() => toggleChat(false)}
               go={(key) => {
                 toggleChat(false);
@@ -517,7 +532,7 @@ function App() {
     </div>
   );
 }
-function Cases({ rows, open, compact, go }) {
+function Cases({ rows, open, compact, go, showDraft, explain }) {
   const [offset, O] = state(0),
     [q, Q] = state(""),
     [sort, T] = state(false);
@@ -562,6 +577,7 @@ function Cases({ rows, open, compact, go }) {
                 "Exception",
                 "Status",
                 "USD at risk",
+                "Actions",
               ].map((x) => (
                 <th key={x}>{x}</th>
               ))}
@@ -584,6 +600,16 @@ function Cases({ rows, open, compact, go }) {
                   <span className="tag">{x.state}</span>
                 </td>
                 <td className="font-semibold">{usd(x.impact)}</td>
+                <td onClick={(e) => e.stopPropagation()}>
+                  <div className="row">
+                    <button className="link" onClick={() => showDraft(x)}>
+                      Email draft
+                    </button>
+                    <button className="link" onClick={() => explain(x)}>
+                      Explain
+                    </button>
+                  </div>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -607,32 +633,9 @@ function Cases({ rows, open, compact, go }) {
     </section>
   );
 }
-function Draft({ text }) {
-  const [label, L] = state("Copy draft");
-  return (
-    <section>
-      <p className="whitespace-pre-wrap mb-3">{text}</p>
-      <button
-        onClick={() =>
-          navigator.clipboard
-            .writeText(text)
-            .then(() => L("Copied"))
-            .catch(() => L("Select text to copy"))
-        }
-      >
-        {label}
-      </button>
-    </section>
-  );
-}
-function Reports({ r, cases, open, rev, run }) {
-  const [notes, N] = state({});
-  function explain(id) {
-    run("Consulting evidence", async (signal, current) => {
-      const note = await api("/diagnosis/" + id + "?" + rev, {}, signal);
-      if (current()) N((old) => ({ ...old, [id]: note }));
-    });
-  }
+function Reports({ r, cases, open, explain, showDraft }) {
+  const [id, choose] = state("");
+  const selected = cases.find((x) => x.id === id) || cases[0];
   return (
     <>
       <section>
@@ -644,12 +647,15 @@ function Reports({ r, cases, open, rev, run }) {
               key={x.id}
               onClick={() => open(x)}
             >
-              {notes[x.id]?.text || x.detail}
-              <small>{notes[x.id]?.mode || x.action}</small>
+              {x.detail}
+              <small>{x.action}</small>
             </button>
-            <button className="link" onClick={() => explain(x.id)}>
-              Explain with copilot
-            </button>
+            <div className="case-tools">
+              <button className="link" onClick={() => explain(x)}>
+                Explain with copilot
+              </button>
+              <button onClick={() => showDraft(x)}>Email draft</button>
+            </div>
           </div>
         ))}
         {!r.top.length && "No matching cases"}
@@ -662,21 +668,35 @@ function Reports({ r, cases, open, rev, run }) {
           </p>
         ))}
       </section>
-      <h2>Correspondence · drafts only</h2>
-      <div className="grid md:grid-cols-2 gap-4">
-        {["Billing overcharge", "SLA breach"].map((t) => {
-          const x = cases.find((x) => x.type === t && x.email);
-          return x ? (
-            <Draft key={x.id} text={x.email} />
-          ) : (
-            <section key={t}>No {t} draft in scope.</section>
-          );
-        })}
-      </div>
+      <section className="draft-picker">
+        <h2>Correspondence · {cases.length} drafts</h2>
+        {selected ? (
+          <>
+            <label>
+              Choose a case
+              <select
+                aria-label="Choose a case"
+                value={selected.id}
+                onChange={(e) => choose(e.target.value)}
+              >
+                {cases.map((x, i) => (
+                  <option key={x.id} value={x.id}>
+                    {i + 1}. {x.order} · {x.type} · {usd(x.impact)} · {x.reason}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Draft key={selected.id} item={selected} />
+          </>
+        ) : (
+          <p>No drafts match these filters.</p>
+        )}
+      </section>
     </>
   );
 }
-function Detail({ x, close, change, notice, busy }) {
+function Detail({ x, close, change, notice, busy, explain }) {
+  const [mail, setMail] = state(false);
   const ref = useRef(),
     [note, N] = state("");
   useEffect(() => {
@@ -699,6 +719,15 @@ function Detail({ x, close, change, notice, busy }) {
       <small>
         {x.action} · {x.id} · Policy v1
       </small>
+      <div className="case-tools">
+        <button aria-expanded={mail} onClick={() => setMail(!mail)}>
+          {mail ? "Hide draft" : "Email draft"}
+        </button>
+        <button className="link" onClick={() => explain(x)}>
+          Explain with copilot
+        </button>
+      </div>
+      {mail && <Draft item={x} />}
       <div className="grid md:grid-cols-3 gap-3">
         {sources.map((s) => (
           <section key={s}>
@@ -733,7 +762,7 @@ function Detail({ x, close, change, notice, busy }) {
           </section>
         ))}
       </div>
-      {x.email && <Draft text={x.email} />}
+
       {x.state !== "Resolved" && (
         <fieldset disabled={!!busy} className="row">
           <input
