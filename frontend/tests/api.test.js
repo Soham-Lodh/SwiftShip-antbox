@@ -57,3 +57,11 @@ test("a network retry reuses the operation key, separate actions do not", async 
   assert.equal(seen[0], seen[1]);
   assert.notEqual(seen[0], seen[2]);
 });
+test("a plain-text host rejection explains the combined upload limit", async () => {
+  globalThis.fetch = async () =>
+    new Response("FUNCTION_PAYLOAD_TOO_LARGE", { status: 413 });
+  await assert.rejects(
+    api("/import?revision=0", new FormData()),
+    /combined size/,
+  );
+});

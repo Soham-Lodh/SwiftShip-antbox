@@ -15,7 +15,7 @@ import os
 import sys
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1] / "backend"
 FRONTEND = ROOT.parent / "frontend"
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("DATABASE_URL", "postgresql://postgres:ci_only@localhost:5432/postgres")

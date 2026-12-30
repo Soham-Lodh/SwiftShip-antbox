@@ -4,7 +4,7 @@ from decimal import Decimal as D, ROUND_HALF_UP
 from pathlib import Path
 from collections import defaultdict
 
-DATA = Path(__file__).resolve().parents[3] / "data"
+DATA = Path(__file__).resolve().parents[2] / "data"
 schema = json.loads((DATA / "schema.json").read_text())
 ASOF = "2026-12-30T00:00:00+00:00"
 from app.core.policy import POLICY

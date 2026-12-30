@@ -2,7 +2,7 @@ import csv
 from app.domain import ledger
 from app.data import provenance
 from app.data.ingest import parse, digest
-from app.core.db import engine, scope, sql
+from app.core.db import get_engine, scope, sql
 from app.services.service import current, read, dashboard, publish, history, log
 from app.data.ingest import ASOF, DATA, schema, stamp, require
 from fastapi import (
@@ -37,9 +37,13 @@ KEY = Header(None, alias="Idempotency-Key")
 app = FastAPI(title="SwiftShip")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv(
-        "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
-    ).split(","),
+    allow_origins=[
+        origin.strip().rstrip("/")
+        for origin in os.getenv(
+            "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+        ).split(",")
+        if origin.strip()
+    ],
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type", "X-Workspace", "Idempotency-Key"],
 )
@@ -62,7 +66,7 @@ async def limits(request: Request, call_next):
             return JSONResponse({"detail": "Missing length or request too large"}, 413)
         q = hits[
             (
-                request.client.host,
+                request.client.host if request.client else "unknown",
                 (
                     request.url.path.split("/")[2]
                     if request.url.path.startswith("/api/")
@@ -94,7 +98,7 @@ async def unavailable(request, e):
 
 
 def session():
-    with engine.begin() as c:
+    with get_engine().begin() as c:
         scope(c)
         yield c
 
@@ -105,6 +109,11 @@ def workspace(x_workspace: UUID = Header()):
 
 DB = Depends(session, scope="function")
 W = Depends(workspace)
+
+
+@app.get("/", include_in_schema=False)
+def index():
+    return {"service": "SwiftShip", "health": "/api/health", "ready": "/api/ready"}
 
 
 @app.get("/api/health")
@@ -221,7 +230,7 @@ def upload(
 
     def process(progress):
         try:
-            with engine.begin() as c:
+            with get_engine().begin() as c:
                 scope(c)
 
                 def save():
@@ -243,7 +252,7 @@ def upload(
                 ]
                 return once(c, w, key, ["import", revision, as_of, identity], save)
         except ValueError as exc:
-            with engine.begin() as c:
+            with get_engine().begin() as c:
                 scope(c)
                 current(c, w, revision, True)
                 source = str(exc).partition(" • ")[0]
@@ -422,13 +431,22 @@ def failed(ident: int, c=DB, w=W):
 
 
 @app.post("/api/sample")
-def sample(revision: int, w=W, c=DB, key: UUID | None = KEY):
+def sample(revision: int, stream: bool = False, w=W, key: UUID | None = KEY):
     require(revision == 0, "Use an empty workspace for samples")
     files = {
         s: (s + ".csv", (DATA / "samples" / "dirty" / (s + ".csv")).read_bytes())
         for s in schema
     }
-    return once(c, w, key, ["sample"], lambda: publish(c, w, 0, files))
+
+    def process(progress):
+        with get_engine().begin() as c:
+            scope(c)
+            return once(
+                c, w, key, ["sample"],
+                lambda: publish(c, w, 0, files, progress=progress),
+            )
+
+    return stream_job(process) if stream else process(lambda _: None)
 
 
 @app.post("/api/append/{source}")

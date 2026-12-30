@@ -251,12 +251,6 @@ main {
 main header small {
   margin-top: 7px;
 }
-.recharts-cartesian-axis-tick text {
-  fill: #99cfa4;
-}
-.recharts-cartesian-grid line {
-  stroke: var(--line);
-}
 .welcome {
   margin: auto;
   text-align: center;
@@ -359,9 +353,6 @@ main header small {
 [role="status"].progress {
   background-color: #030804;
 }
-.recharts-cartesian-axis-tick-value {
-  fill: #99cfa4;
-}
 * {
   scrollbar-width: thin;
   scrollbar-color: rgb(242 77 92/0.68) rgb(7 22 10/0.4);
@@ -446,19 +437,6 @@ main.wrap {
   width: 25px;
   height: 2px;
   background: currentColor;
-}
-.freight {
-  width: 100%;
-  filter: drop-shadow(0 18px 30px rgb(0 0 0/0.58));
-  overflow: visible;
-}
-.signal {
-  animation: transit 5s linear infinite;
-}
-@keyframes transit {
-  to {
-    stroke-dashoffset: -612;
-  }
 }
 .manifest {
   display: grid;
@@ -691,15 +669,6 @@ footer {
 .review h2 {
   margin-bottom: 12px;
 }
-.has-report nav {
-  position: sticky;
-  top: 66px;
-  background: rgb(0 0 0/0.92);
-  backdrop-filter: blur(22px);
-  z-index: 5;
-  border-radius: 0 0 15px 15px;
-  padding-inline: 12px;
-}
 .metrics {
   border: 1px solid var(--line);
   border-radius: 18px;
@@ -925,9 +894,6 @@ aside.assistant {
   .hero {
     grid-template-columns: 1fr;
   }
-  .freight {
-    display: none;
-  }
   .xl\:grid-cols-\[1\.3fr_1fr\] {
     grid-template-columns: 1fr;
   }
@@ -1044,11 +1010,6 @@ aside.assistant {
   min-width: 38px;
 }
 @media (max-width: 680px) {
-  .hero .freight {
-    display: block;
-    max-height: 118px;
-    margin: 12px auto 0;
-  }
   .hero {
     margin-bottom: 16px;
   }
