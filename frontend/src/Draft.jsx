@@ -2,7 +2,10 @@ import React, { useState, useRef, useEffect } from "react";
 import { Copy, ExternalLink, X, Mail } from "lucide-react";
 import { gmailCompose, splitDraft } from "./gmail.js";
 export function Draft({ item }) {
-  const { subject, body } = splitDraft(item.email);
+  const original = splitDraft(item.email);
+  const [subject, S] = useState(original.subject),
+    [body, B] = useState(original.body),
+    [editing, edit] = useState(false);
   const [feedback, setFeedback] = useState("");
   const manual = useRef();
   const audience = {
@@ -35,13 +38,52 @@ export function Draft({ item }) {
       <div className="draft-subject">
         <div>
           <small>Subject</small>
-          <strong>{subject}</strong>
+          {editing ? (
+            <input
+              aria-label="Draft subject"
+              value={subject}
+              onChange={(e) => S(e.target.value)}
+            />
+          ) : (
+            <strong>{subject}</strong>
+          )}
         </div>
         <button className="link" onClick={() => copy("Subject", subject)}>
           Copy subject
         </button>
       </div>
-      <p className="draft-body">{body}</p>
+      {editing ? (
+        <textarea
+          aria-label="Draft body"
+          rows={11}
+          value={body}
+          onChange={(e) => B(e.target.value)}
+        />
+      ) : (
+        <p className="draft-body">{body}</p>
+      )}
+      <div className="row mb-3">
+        <button onClick={() => edit(!editing)}>
+          {editing ? "Preview draft" : "Edit draft"}
+        </button>
+        {item.type === "Billing overcharge" && item.invoice && (
+          <small>Invoice {item.invoice}</small>
+        )}
+        {(original.subject !== subject || original.body !== body) && (
+          <>
+            <button
+              className="link"
+              onClick={() => {
+                S(original.subject);
+                B(original.body);
+              }}
+            >
+              Reset edits
+            </button>
+            <small>Local edits reset when switching cases.</small>
+          </>
+        )}
+      </div>
       <div className="row">
         <a
           className="primary"
@@ -52,7 +94,10 @@ export function Draft({ item }) {
           Open in Gmail <ExternalLink size={15} />
         </a>
         <button onClick={() => copy("Body", body)}>Copy body</button>
-        <button className="row" onClick={() => copy("Draft", item.email)}>
+        <button
+          className="row"
+          onClick={() => copy("Draft", "Subject: " + subject + "\n\n" + body)}
+        >
           <Copy size={15} />
           Copy draft
         </button>

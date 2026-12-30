@@ -1,3 +1,5 @@
+import analytics_tools
+
 """Gemini selects verified facts. Never display model-generated numbers or execute SQL from a prompt."""
 
 import os, time, random, re, json, threading, math
@@ -282,6 +284,22 @@ def answer(w, rev, q, history=None):
                     ),
                     "",
                 )
+        plan = analytics_tools.plan(query)
+        if plan:
+            names = [
+                k
+                for k in carriers
+                if k and re.search(r"(?<!\w)" + re.escape(k.lower()) + r"(?!\w)", query)
+            ]
+            if plan.tool in ("billing_compare", "sla_rank"):
+                carrier = ""
+            result = analytics_tools.run(plan, dashboard(c, w, carrier, tier), names)
+            if plan.tool != "replay":
+                result["answer"] = (
+                    f"{carrier or 'All carriers'} / {tier or 'all tiers'}\n"
+                    + result["answer"]
+                )
+            return result
         data = dashboard(c, w, carrier, tier)
         order = next(
             (
@@ -309,7 +327,7 @@ def answer(w, rev, q, history=None):
                 x[0]
                 for x in sql(
                     c,
-                    "select payload from canonical where w=:w and oid=:o order by n limit 12",
+                    "select payload from canonical where w=:w and oid=:o order by n",
                     w=w,
                     o=order,
                 )
@@ -449,7 +467,12 @@ def compose(w, rev, case_id):
     why, action = guidance(case)
 
     def render(evidence):
-        return f"{why}\n\n{evidence}\n\nNext step: {action}"
+        checks = [*case.get("observations", []), *case.get("calculation", {}).values()]
+        if case.get("hypothesis"):
+            checks.extend(
+                ["Possible cause: " + case["hypothesis"], "Verify: " + case["missing"]]
+            )
+        return "\n\n".join([why, evidence, *checks, f"Next step: {action}"])
 
     fallback = dict(text=render(case["detail"]), mode="Evidence template")
     if not enabled() or not slots.acquire(False):

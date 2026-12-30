@@ -7,7 +7,9 @@ from collections import defaultdict
 DATA = Path(__file__).resolve().parents[1] / "data"
 schema = json.loads((DATA / "schema.json").read_text())
 ASOF = "2026-12-30T00:00:00+00:00"
-FX = {"USD": D(1), "EUR": D("1.1"), "GBP": D("1.25")}
+from policy import POLICY
+
+FX = {k: D(v) for k, v in POLICY["fx"].items()}
 
 
 def digest(x):
@@ -179,7 +181,7 @@ def normalize(s, raw, at):
         "CarrierCharge CustomerRefundClaim CarrierCredit",
         "CarrierCharge",
     )
-    enum("charge_type", "Freight", "Freight")
+    enum("charge_type", "Freight Fuel Surcharge Accessorial Insurance Tax", "Freight")
     if r.get("payment_status"):
         enum("payment_status", "Unpaid Paid Disputed Credited Pending")
     return (r["carrier_code"], r["invoice_id"], r["transaction_type"]), r
@@ -199,6 +201,10 @@ def stage(rows, at):
         stats[s]["received"] += 1
         try:
             key, v = normalize(s, r, at)
+            if s == "tracking":
+                v.pop(
+                    "received_at", None
+                )  # receipt metadata remains in immutable raw evidence
             groups[s, key].append((n, v))
             finger.append((s, digest(v)))
         except ValueError as e:
@@ -233,4 +239,4 @@ def stage(rows, at):
     require(
         sum(a["rejected"] for a in stats.values()) == len(bad), "Accounting mismatch"
     )
-    return valid, bad, stats, digest([at, sorted(finger), "v1"])
+    return valid, bad, stats, digest([at, sorted(finger), POLICY])

@@ -1,5 +1,7 @@
 from ingest import D, cents, digest, datetime, require
 from datetime import timedelta
+from policy import rules, POLICY
+from investigation import explain_case, hours
 from collections import defaultdict
 from reportlab.pdfgen.canvas import Canvas
 from io import BytesIO
@@ -23,6 +25,11 @@ def reconcile(records, at, conflicts):
     groups = defaultdict(lambda: dict(erp=[], tracking=[], billing=[]))
     for s, r in records:
         groups[r["order_id"]][s].append(r)
+    shipments = defaultdict(set)
+    for oid, g in groups.items():
+        if g["erp"]:
+            x = g["erp"][0]
+            shipments[x.get("shipment_id", oid)].add(oid)
     cases = []
     orders = []
     for oid, g in sorted(groups.items()):
@@ -36,7 +43,20 @@ def reconcile(records, at, conflicts):
         rate = erp.get("rate")
         promise = erp.get("promised_delivery_at", "N/A")
 
-        def issue(kind, why, amount=None, b=None, e=None, ref=""):
+        rule = rules(carrier)
+        threshold = rule["stall_hours"]
+
+        def issue(
+            kind,
+            why,
+            amount=None,
+            b=None,
+            e=None,
+            ref="",
+            credit=D(0),
+            claim=D(0),
+            duplicate=False,
+        ):
             inv = b or next(
                 (x for x in bills if x["transaction_type"] == "CarrierCharge"), None
             )
@@ -62,6 +82,7 @@ def reconcile(records, at, conflicts):
                 detail=detail,
                 action=actions[kind],
             )
+            explain_case(item, erp, inv, track, rule, credit, claim, duplicate)
             if kind == BILL:
                 item["email"] = (
                     f"Subject: Review invoice {b['invoice_id']} for {oid}\n\nHello {carrier} billing team,\n\nWe received {invoiced}. {why}. Please review the USD {item['impact']} in dispute and send a corrected statement or supporting evidence within two business days.\n\nSwiftShip Finance"
@@ -90,6 +111,16 @@ def reconcile(records, at, conflicts):
                 )
             continue
 
+        related = shipments[erp.get("shipment_id", oid)]
+        shared = len(related) > 1
+        if shared:
+            issue(
+                CONFLICT,
+                "Shipment reference shared by ERP orders "
+                + ", ".join(sorted(related)[:10])
+                + ". Verify ownership before pricing",
+            )
+
         def match(r):
             return r["carrier_code"] == carrier and r.get(
                 "shipment_id", erp.get("shipment_id", oid)
@@ -108,17 +139,36 @@ def reconcile(records, at, conflicts):
         cancelled = erp["order_status"] == "Cancelled"
         freight = []
         claims = []
-        credits = defaultdict(int)
+        credits = defaultdict(D)
         for b in bills:
-            if not match(b):
+            if b["invoice_date"] < erp["created_at"]:
+                issue(
+                    CONFLICT,
+                    "Invoice predates order creation " + erp["created_at"],
+                    b=b,
+                )
+            elif not match(b):
                 issue(CONFLICT, "Carrier or shipment mismatch", b=b)
             elif b["transaction_type"] == "CarrierCharge":
-                freight.append(b)
+                if b.get("charge_type", "Freight") == "Freight" and not shared:
+                    freight.append(b)
+                elif b.get("charge_type", "Freight") != "Freight":
+                    issue(
+                        CONFLICT,
+                        "Separate "
+                        + b["charge_type"]
+                        + " fee requires supporting terms",
+                        b=b,
+                    )
             elif b["transaction_type"] == "CustomerRefundClaim":
                 claims.append(b)
         amounts = {b["invoice_id"]: D(b["usd"]) for b in freight}
         for b in bills:
-            if match(b) and b["transaction_type"] == "CarrierCredit":
+            if (
+                match(b)
+                and b["invoice_date"] >= erp["created_at"]
+                and b["transaction_type"] == "CarrierCredit"
+            ):
                 k = b.get("related_invoice_id")
                 if (
                     b.get("payment_status") == "Credited"
@@ -145,18 +195,32 @@ def reconcile(records, at, conflicts):
                         + note,
                         net,
                         b,
+                        credit=credit,
+                        duplicate=bool(i and not cancelled),
                     )
             elif rate is None:
                 issue(CONFLICT, "Missing contracted rate", b=b)
-            elif net - D(rate) > 1:
+            elif net - D(rate) > D(rule["tolerance"]):
                 issue(
                     BILL,
-                    f"Freight exceeds USD {rate} contract by more than USD 1" + note,
+                    f"Freight exceeds USD {rate} contract by more than USD {rule['tolerance']}"
+                    + note,
                     net - D(rate),
                     b,
+                    credit=credit,
                 )
         delivered = next((e for e in track if e["status"] == "Delivered"), None)
         if cancelled:
+            orders.append(
+                dict(
+                    order=oid,
+                    carrier=carrier,
+                    tier=tier,
+                    unknown=True,
+                    breach=False,
+                    cancelled=True,
+                )
+            )
             if delivered:
                 issue(CONFLICT, "Delivery recorded for a cancelled order", e=delivered)
             continue
@@ -171,12 +235,24 @@ def reconcile(records, at, conflicts):
             )
             for e in track
         )
+        uncertain = (
+            uncertain
+            or len({e["event_timestamp"] for e in track if e["status"] == "Delivered"})
+            > 1
+        )
         if uncertain:
             issue(CONFLICT, "Contradictory terminal scans. Verify delivery time")
         if erp["order_status"] == "Completed" and not delivered:
             issue(CONFLICT, "ERP completed without delivery scan")
+        unknown = bool(
+            uncertain
+            or shared
+            or not track
+            or (erp["order_status"] == "Completed" and not delivered)
+        )
+        not_due = not delivered and at <= promise
         breach = (
-            not uncertain
+            not unknown
             and (delivered["event_timestamp"] if delivered else at) > promise
         )
         orders.append(
@@ -184,14 +260,19 @@ def reconcile(records, at, conflicts):
                 carrier=carrier,
                 tier=tier,
                 breach=breach,
-                unknown=bool(uncertain),
+                unknown=unknown or not_due,
+                not_due=not_due,
+                uncertain=unknown,
+                delay=(
+                    hours(promise, delivered["event_timestamp"])
+                    if breach and delivered
+                    else None
+                ),
                 order=oid,
             )
         )
         if breach:
-            penalty = D(
-                cents(D(erp["usd"]) * D(".05" if tier == "Enterprise" else ".02"))
-            )
+            penalty = D(cents(D(erp["usd"]) * D(rule["penalty"][tier])))
             claim = max((D(b["usd"]) for b in claims), default=D(0))
             why = (
                 f"Delivered at {delivered['event_timestamp']} ({delivered['event_id']})"
@@ -204,6 +285,7 @@ def reconcile(records, at, conflicts):
                 + f" | Higher of {tier} penalty USD {penalty} and largest refund claim USD {claim}",
                 max(penalty, claim),
                 e=delivered,
+                claim=claim,
             )
         elif claims:
             issue(CONFLICT, "Refund without confirmed breach", b=claims[0])
@@ -211,10 +293,10 @@ def reconcile(records, at, conflicts):
             last = track[-1]
             if datetime.fromisoformat(at) - datetime.fromisoformat(
                 last["event_timestamp"]
-            ) > timedelta(hours=48):
+            ) > timedelta(hours=threshold):
                 issue(
                     STALL,
-                    f"Last scan {last['event_id']} at {last['event_timestamp']} is over 48 hours old",
+                    f"Last scan {last['event_id']} at {last['event_timestamp']} is over {threshold} hours old",
                     e=last,
                 )
     for oid in sorted(conflicts - set(groups)):
@@ -222,6 +304,9 @@ def reconcile(records, at, conflicts):
         rate = None
         promise = "N/A"
         bills = []
+        erp = {}
+        track = []
+        rule = rules("Unknown")
         issue(CONFLICT, "Conflicting identifiers in quarantine")
     return sorted(cases, key=lambda x: (-D(x["impact"] or "-1"), x["id"])), orders
 
@@ -262,6 +347,8 @@ def summary(cases, orders, stats, carrier="", tier="", kind=""):
     bills = [x for x in subset if x["type"] == BILL]
     return dict(
         total=total(subset),
+        not_due=sum(bool(x.get("not_due")) for x in orders if matches(x)),
+        uncertain=sum(bool(x.get("uncertain")) for x in orders if matches(x)),
         **sla(eligible),
         billing=total(bills),
         charges=len(bills),
@@ -300,7 +387,9 @@ def pdf(report, at, rev):
             y -= size + 6
 
     line("SwiftShip   /   Operations brief", 21)
-    line(f"All records   /   {at}   /   Revision {rev}   /   Synthetic policy v1")
+    line(
+        f"All records   /   {at}   /   Revision {rev}   /   Synthetic policy {report.get('policy',POLICY)['version']}"
+    )
     y -= 20
     line("USD " + report["total"] + " at risk", 19)
     line(
@@ -321,6 +410,11 @@ def pdf(report, at, rev):
             for x in report[k]:
                 if k == "top":
                     line(x["detail"])
+                    for observation in x.get("observations", []):
+                        line(observation)
+                    if x.get("hypothesis"):
+                        line("Possible cause - " + x["hypothesis"])
+                        line("Verify - " + x["missing"])
                     line(x["action"])
                 else:
                     line(
