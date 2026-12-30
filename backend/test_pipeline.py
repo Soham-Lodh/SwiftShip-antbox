@@ -322,3 +322,119 @@ def test_invalid_stream_preserves_snapshot(monkeypatch):
     assert "error" in json.loads(events[-1])
     data = a.get("/api/dashboard").json()
     assert data["revision"] == 1 and data["report"]["total"] == "160.00"
+
+
+@pytest.mark.skipif(os.getenv("RUN_DB_TESTS") != "1", reason="isolated PostgreSQL")
+def test_write_races_and_chat(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from uuid import uuid4
+    from fastapi.testclient import TestClient
+    from main import app
+
+    monkeypatch.setenv("AI_ENABLED", "false")
+    client = TestClient(app)
+
+    def key():
+        return {"Idempotency-Key": str(uuid4())}
+
+    def race(f):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            return list(pool.map(f, range(2)))
+
+    creation = key()
+    workspaces = race(
+        lambda _: client.post("/api/workspaces", headers=creation).json()["workspace"]
+    )
+    assert workspaces[0] == workspaces[1]
+    client.headers.update({"X-Workspace": workspaces[0]})
+    token = key()
+    results = race(
+        lambda _: client.post(
+            "/api/import?revision=0&confirm=true", headers=token, files=sample("dirty")
+        )
+    )
+    assert [x.json()["revision"] for x in results] == [1, 1]
+    assert (
+        client.post(
+            "/api/import?revision=0&confirm=true", headers=token, files=sample("golden")
+        ).status_code
+        == 409
+    )
+
+    def ask(q, h=None):
+        return client.post(
+            "/api/chat?revision=1", json={"question": q, "history": h or []}
+        ).json()
+
+    assert "9,933.73" in ask("What is the final analysis")["answer"]
+    q = "What the orphan records say"
+    response = ask(q)
+    assert "6 records" in response["answer"] and "USD 322.00" in response["answer"]
+    assert len(response["cases"]) == 6 and all(
+        x["reason"].startswith("No ERP match") for x in response["cases"]
+    )
+    assert (
+        "unmatched bills"
+        in ask("what to do now", [{"question": q, "answer": response["answer"]}])[
+            "answer"
+        ]
+    )
+    assert "SwiftShip" in ask("who are you")["answer"]
+    case = client.get("/api/dashboard").json()["cases"][0]
+    url = "/api/actions/" + case["id"] + "?revision=1"
+    token = key()
+    outcomes = race(
+        lambda _: client.post(
+            url,
+            headers=token,
+            json={"action": "Escalated", "expected": "Open", "note": "investigate"},
+        )
+    )
+    assert all(x.status_code == 200 for x in outcomes)
+    assert len(client.get("/api/dashboard").json()["audit"]) == 1
+    assert (
+        client.post(
+            url,
+            headers=key(),
+            json={"action": "Resolved", "expected": "Open", "note": "stale"},
+        ).status_code
+        == 409
+    )
+    statuses = race(
+        lambda _: client.post("/api/simulate?revision=1", headers=key()).status_code
+    )
+    assert sorted(statuses) == [200, 409]
+    assert client.get("/api/dashboard").json()["revision"] == 2
+
+
+def test_same_question_shares_only_inflight_work():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    import writes
+
+    waiting = Event()
+    release = Event()
+    executions = []
+
+    class Observed(writes.Future):
+        def result(self, *args, **kwargs):
+            waiting.set()
+            return super().result(*args, **kwargs)
+
+    def compute():
+        executions.append(1)
+        assert release.wait(3)
+        return "ok"
+
+    with patch.object(writes, "Future", Observed), ThreadPoolExecutor(
+        max_workers=2
+    ) as pool:
+        jobs = [
+            pool.submit(writes.shared_read, ["session", 1, "question"], compute)
+            for _ in range(2)
+        ]
+        assert waiting.wait(2)
+        release.set()
+        assert all(f.result() == "ok" for f in jobs)
+    assert len(executions) == 1
+    assert not writes._flights

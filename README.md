@@ -2,6 +2,8 @@
 
 A synthetic logistics reconciliation demo. React, Vite, Tailwind and Recharts run independently of FastAPI. The browser talks only to the API. SQLAlchemy and Psycopg access PostgreSQL. A private schema holds source files, records, cases, exposures, PDFs and pgvector knowledge. Nothing requires Gemini to import, reconcile or report.
 
+[Import screen](docs/intake.webp) · [Assistant alongside the dashboard](docs/chat.webp) · [Verify stored records](backend/verify_storage.sql)
+
 ## First run
 
 Use Python 3.12, Node 24 and a PostgreSQL database with pgvector available. Open two terminals at the repository root. No virtual environment activation, shell script execution policy change or global npm install is necessary. Create each environment file **once**. Preserve existing local settings on subsequent runs.
@@ -91,7 +93,7 @@ The app does not use Supabase Auth, REST or Storage. No publishable key, secret 
 3. Escalate a case or approve a billing dispute. Check Audit trail. Resolved is terminal and does not establish a cash recovery.
 4. Data health → Simulate dirty feed. An ERP alias, repeated scan and malformed order go through the pipeline. Edit the last invalid order_value to 1250 and replay. Inspect updated counts and audit.
 5. Import data → Sample files. Unzip and select the three files from one directory. Validate, inspect the counts, then confirm. Upload golden twice, try fatal_invalid, then replacement. The first produces $160, the repeat is skipped, the invalid batch preserves the previous report, and replacement uses RP orders. A new independent tab starts blank.
-6. Copilot can look up an exact order such as SS-0015, a carrier, SLA performance or total exposure. It uses workspace-wide data independent of page filters. Only synthetic data belongs here.
+6. Open the bottom-right assistant and ask “What is the final analysis?”, “What do the orphan records say?” and “What should I do now?”. Expand Sources to inspect the supporting cases. Switch pages or minimize the drawer while a reply is pending. The same thread stays mounted. The assistant can look up an exact order such as SS-0015, a carrier, SLA performance or total exposure. It uses workspace-wide data independent of page filters. Only synthetic data belongs here.
 
 [Input dictionary](data/README.md) · [Schema and aliases](data/schema.json) · [Candidate checklist](HANDOVER_CHECKLIST.md)
 
@@ -112,6 +114,12 @@ The browser requests streamed NDJSON updates for imports. Each stage corresponds
 
 For live chat set AI_ENABLED=true and supply backend-only keys. The example puts the successfully tested gemini-3.1-flash-lite first. Your existing .env still controls the order. Gemini provider errors do not invalidate reports. With a golden upload ask “What is the total at risk?” and verify USD 160.00 and the reported retrieval mode. A live smoke test used PostgreSQL with pgvector locally and remote Gemini, successfully embedding six chunks. The Supabase connector verified the hosted schema separately.
 
+## Concurrent requests
+
+Apply Alembic through swiftship_002. The browser sends a UUID Idempotency-Key on workspace creation, confirmed imports, replay, simulation and case actions. The server records a minimal receipt in the same PostgreSQL transaction. A retry with that key and identical payload returns the original result. Different payloads with the same workspace key are rejected. Use one fresh key per intentional operation. Clients omitting the header retain the older revision checks but do not get replay receipts.
+
+A workspace row lock serializes writers. Stale revisions or unexpected case states return a conflict. Independent sessions can write concurrently. Dashboard reads use a consistent snapshot. A client retries one failed network request with the same key. For an interrupted response stream, refresh to check whether it committed. Receipts are deleted with the workspace. Chat and diagnosis calls share identical concurrent requests per API process only. No completed chat text is stored on the server. Reloading while waiting can interrupt a pending answer.
+
 ## Calculation and lifecycle
 
 - backend/ingest.py validates files, maps columns, converts currencies, orders identifiers and separates duplicate replays from contradictory payloads. Check data/templates and data/samples. Every received row is accepted, duplicated or quarantined. Orphans are a subset of accepted rows.
@@ -127,7 +135,7 @@ From backend using the virtual environment Python, run `python -m pytest -q`. Fo
 
 From frontend run `npm ci`, `npm test`, `npm run lint` (format check) and `npm run build`. For browser smoke, start both servers with AI off. In a separate Python environment install playwright and run `python -m playwright install chromium`, then `python scripts/browser.py` from the root. Regenerate fixtures with `python scripts/generate_datasets.py` and check `git diff -- data`.
 
-Verified locally on Python 3.12, PostgreSQL 16 with pgvector and Node 24. Clean install, migration, 24 backend tests, 4 frontend tests, format check, production build and Chromium desktop/mobile smoke passed. The dirty sample at 2026-12-30 00:00 UTC has 191 valid orders, 541 tracking events and 204 billing rows. Gross potential exposure $9,933.73, 52/185 SLA breaches, 43 overcharges and 10 rejected rows. The independent golden case is $210 minus $150 plus 5% of $2,000. No verified recovered cash is asserted.
+Verified locally on Python 3.12, PostgreSQL 16 with pgvector and Node 24. Clean install, migration, 26 backend tests, 5 frontend tests, format check, production build and Chromium desktop/mobile smoke passed. The dirty sample at 2026-12-30 00:00 UTC has 191 valid orders, 541 tracking events and 204 billing rows. Gross potential exposure $9,933.73, 52/185 SLA breaches, 43 overcharges and 10 rejected rows. The independent golden case is $210 minus $150 plus 5% of $2,000. No verified recovered cash is asserted.
 
 ## Hosting and limitations
 

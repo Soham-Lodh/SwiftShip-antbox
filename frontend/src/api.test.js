@@ -44,3 +44,16 @@ test("broken verification streams cannot publish success", async () => {
     /interrupted/,
   );
 });
+test("a network retry reuses the operation key, separate actions do not", async () => {
+  const seen = [];
+  globalThis.fetch = async (url, options) => {
+    seen.push(options.headers["Idempotency-Key"]);
+    if (seen.length === 1) throw new TypeError("network");
+    return Response.json({ revision: 2 });
+  };
+  await api("/simulate?revision=1", {});
+  await api("/simulate?revision=2", {});
+  assert.ok(seen[0]);
+  assert.equal(seen[0], seen[1]);
+  assert.notEqual(seen[0], seen[2]);
+});
