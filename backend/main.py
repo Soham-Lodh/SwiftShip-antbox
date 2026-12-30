@@ -1,3 +1,6 @@
+import csv
+import ledger, provenance
+from ingest import parse, digest
 from db import engine, scope, sql
 from service import current, read, dashboard, publish, history, log
 from ingest import ASOF, DATA, schema, stamp, require
@@ -48,7 +51,11 @@ async def limits(request: Request, call_next):
     if request.method == "POST":
         if not request.headers.get("content-length", "").isdigit() or int(
             request.headers["content-length"]
-        ) > (15100000 if request.url.path.endswith("/import") else 64000):
+        ) > (
+            15100000
+            if request.url.path.endswith("/import")
+            else 5100000 if request.url.path.startswith("/api/append/") else 64000
+        ):
             return JSONResponse({"detail": "Missing length or request too large"}, 413)
         q = hits[
             (
@@ -232,9 +239,15 @@ def upload(
                     for s, (name, b) in files.items()
                 ]
                 return once(c, w, key, ["import", revision, as_of, identity], save)
-        except ValueError:
+        except ValueError as exc:
             with engine.begin() as c:
                 scope(c)
+                current(c, w, revision, True)
+                source = str(exc).partition(" • ")[0]
+                if source == "No valid ERP orders":
+                    source = "erp"
+                if source in files:
+                    provenance.retain(c, w, source, *files[source], str(exc))
                 history(c, w, "Validation failed", revision, {})
             raise
 
@@ -260,15 +273,87 @@ def download(revision: int, w=W, c=DB):
 @app.get("/api/evidence")
 def evidence(order: str, revision: int, w=W, c=DB):
     current(c, w, revision, True)
-    return [
-        dict(x)
-        for x in sql(
-            c,
-            """select source,raw.line,raw.payload as original,correction,canonical.payload as normalized from canonical join raw using(w,n,source) where w=:w and oid=:o order by canonical.payload->>'event_timestamp',canonical.payload->>'invoice_date'""",
-            w=w,
-            o=order,
-        ).mappings()
-    ]
+    return provenance.evidence(c, w, order)
+
+
+@app.post("/api/finance/{entity}")
+def finance(
+    entity: str, revision: int, item: ledger.Entry, w=W, c=DB, key: UUID | None = KEY
+):
+    def save():
+        current(c, w, revision, True)
+        return ledger.record(c, w, revision, entity, item)
+
+    return once(
+        c, w, key, ["finance", revision, entity, item.model_dump(mode="json")], save
+    )
+
+
+@app.get("/api/failed")
+def failures(c=DB, w=W):
+    return read(
+        c,
+        w,
+        "select id,source,filename,created,digest,reason from failed_files where w=:w order by id desc",
+    )
+
+
+@app.get("/api/failed/{ident}")
+def failed(ident: int, c=DB, w=W):
+    data = sql(
+        c, "select body from failed_files where w=:w and id=:i", w=w, i=ident
+    ).scalar()
+    if data is None:
+        raise HTTPException(404, "File unavailable")
+    return Response(
+        bytes(data),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": "attachment; filename=failed-upload.bin"},
+    )
+
+
+@app.post("/api/sample")
+def sample(revision: int, w=W, c=DB, key: UUID | None = KEY):
+    require(revision == 0, "Use an empty workspace for samples")
+    files = {
+        s: (s + ".csv", (DATA / "samples" / "dirty" / (s + ".csv")).read_bytes())
+        for s in schema
+    }
+    return once(c, w, key, ["sample"], lambda: publish(c, w, 0, files))
+
+
+@app.post("/api/append/{source}")
+def append(
+    source: str, revision: int, file: UploadFile, c=DB, w=W, key: UUID | None = KEY
+):
+    require(source in schema, "Unknown source")
+    name = file.filename or ""
+    body = file.file.read(5000001)
+    try:
+        items = parse(source, name, body)
+    except (ValueError, csv.Error, RecursionError, OverflowError) as exc:
+        current(c, w, revision, True)
+        provenance.retain(c, w, source, name, body, str(exc))
+        return JSONResponse({"detail": str(exc)[:160]}, status_code=422)
+    return once(
+        c,
+        w,
+        key,
+        ["append", revision, source, digest(items)],
+        lambda: publish(c, w, revision, append=(source, items)),
+    )
+
+
+@app.post("/api/webhook")
+def webhook(revision: int, event: dict, w=W, c=DB, key: UUID | None = KEY):
+    items = parse("tracking", "event.json", json.dumps([event]).encode())
+    return once(
+        c,
+        w,
+        key,
+        ["tracking", revision, digest(items)],
+        lambda: publish(c, w, revision, append=("tracking", items)),
+    )
 
 
 @app.post("/api/simulate")

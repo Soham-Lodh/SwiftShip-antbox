@@ -1,3 +1,4 @@
+import { Recovery, Failures, Append } from "./Operations";
 import React, { useState as state, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -24,7 +25,9 @@ const Charts = React.lazy(() =>
 );
 const Chat = React.lazy(() => import("./Chat"));
 import "./style.css";
-import { Draft, DraftDialog } from "./Draft";
+import { Correspondence } from "./Correspondence";
+import { Detail } from "./Detail";
+import { DraftDialog } from "./Draft";
 const nav = {
   Overview: LayoutDashboard,
   Exceptions: TriangleAlert,
@@ -67,16 +70,20 @@ function App() {
   }
   const submitting = useRef(false);
   const seq = useRef(0),
-    ctrl = useRef();
+    ctrl = useRef(new Map());
   async function run(label, task) {
     const n = ++seq.current;
-    ctrl.current?.abort();
-    ctrl.current = new AbortController();
+    ctrl.current.get(label)?.abort();
+    const controller = new AbortController();
+    ctrl.current.set(label, controller);
     B(label);
     E("");
     M("");
     try {
-      await task(ctrl.current.signal, () => n === seq.current);
+      await task(
+        controller.signal,
+        () => !controller.signal.aborted && n === seq.current,
+      );
     } catch (e) {
       if (n === seq.current && e.name !== "AbortError") {
         if (!sessionStorage.swift && d?.revision) {
@@ -87,6 +94,7 @@ function App() {
         E(e.message);
       }
     } finally {
+      if (ctrl.current.get(label) === controller) ctrl.current.delete(label);
       if (n === seq.current) B("");
     }
   }
@@ -122,21 +130,23 @@ function App() {
     load();
   }, []);
   const rev = "revision=" + d?.revision;
-  async function send(path, body, signal) {
+  async function send(path, body, signal, stream = true) {
     if (!sessionStorage.swift)
       sessionStorage.swift = (await api("/workspaces", {}, signal)).workspace;
-    return api(path, body, signal, B);
+    return api(path, body, signal, stream ? B : undefined);
   }
   async function change(path, body = {}, reset = false) {
     if (submitting.current) return;
     submitting.current = true;
     try {
       await run("Processing records", async (signal) => {
-        const res = await (path.startsWith("/import") ? send : api)(
-          path + (path.includes("?") ? "&" : "?") + rev,
-          body,
-          signal,
-        );
+        const res = await (
+          path.startsWith("/import")
+            ? send
+            : path === "/sample"
+              ? (path, body, signal) => send(path, body, signal, false)
+              : api
+        )(path + (path.includes("?") ? "&" : "?") + rev, body, signal);
         S(null);
         if (reset) {
           go("Overview");
@@ -159,6 +169,7 @@ function App() {
       if (current())
         S({
           ...x,
+          ...d.cases.find((c) => c.id === x.id),
           state: d.cases.find((c) => c.id === x.id)?.state || x.state || "Open",
           rows,
         });
@@ -194,7 +205,7 @@ function App() {
     <div role="status" className="progress p-3">
       {busy}…{" "}
       {busy === "Consulting evidence" && (
-        <button onClick={() => ctrl.current.abort()}>Cancel</button>
+        <button onClick={() => ctrl.current.get(busy)?.abort()}>Cancel</button>
       )}
     </div>
   ) : message ? (
@@ -242,6 +253,10 @@ function App() {
         {d && !r && (
           <fieldset className="min-w-0" disabled={!!busy}>
             <Import {...{ change, run, rev, send, busy, notice }} />
+            <button onClick={() => change("/sample", {}, true)}>
+              Explore sample workspace
+            </button>
+            <Failures busy={busy} />
           </fieldset>
         )}
         {!d && (
@@ -390,6 +405,11 @@ function App() {
                           </section>
                           <section>
                             <h2>SLA breaches by tier</h2>
+                            <small>
+                              {r.not_due} not yet due · {r.uncertain} with
+                              uncertain evidence. Both groups are excluded from
+                              eligible orders.
+                            </small>
                             {r.performance.map((x) => (
                               <div key={x.name} className="my-4">
                                 <div className="flex justify-between">
@@ -429,9 +449,18 @@ function App() {
                   </>
                 )}
                 {page === "Import data" && (
-                  <Import {...{ change, run, rev, send, busy }} replace />
+                  <>
+                    <Import {...{ change, run, rev, send, busy }} replace />
+                    <Failures busy={busy} />
+                  </>
                 )}
-                {page === "Data health" && <Health d={d} change={change} />}
+                {page === "Data health" && (
+                  <>
+                    <Health d={d} change={change} />
+                    <Append d={d} change={change} />
+                    <Failures busy={busy} />
+                  </>
+                )}
                 {page === "Audit trail" && (
                   <section>
                     <h2>Workspace history</h2>
@@ -452,22 +481,30 @@ function App() {
                 )}
                 {page === "Guide" && (
                   <section className="space-y-4">
-                    <h2>Synthetic policy v1</h2>
+                    <h2>Synthetic policy {r.policy?.version || "v1"}</h2>
                     <p>
-                      One shipment per order. All times use UTC. USD 1 · EUR
-                      1.10 · GBP 1.25. Round each converted amount half up to
-                      cents.
+                      One shipment per order. All times use UTC.{" "}
+                      {r.policy
+                        ? Object.entries(r.policy.fx)
+                            .map(([k, v]) => k + " " + v)
+                            .join(" · ")
+                        : "USD 1 · EUR 1.10 · GBP 1.25"}
+                      . Round each converted amount half up to cents.
                     </p>
                     <p>
                       After the promise, use the larger of the refund claim and
-                      the tier penalty (5% Enterprise, 2% Standard). Cancelled
-                      orders and uncertain delivery timelines are excluded. A
-                      gap over 48 hours in active tracking triggers a separate
-                      unpriced alert.
+                      the tier penalty (
+                      {100 * (r.policy?.penalty.Enterprise ?? 0.05)}%
+                      Enterprise, {100 * (r.policy?.penalty.Standard ?? 0.02)}%
+                      Standard). Cancelled orders and uncertain delivery
+                      timelines are excluded. A gap over{" "}
+                      {r.policy?.stall_hours ?? 48} hours in active tracking
+                      triggers a separate unpriced alert.
                     </p>
                     <p>
-                      Dispute the full excess above a $1 tolerance. Duplicate
-                      and cancelled freight is disallowed in full after verified
+                      Dispute the full excess above a{" "}
+                      {usd(r.policy?.tolerance ?? 1)} tolerance. Duplicate and
+                      cancelled freight is disallowed in full after verified
                       credits. Orphan bills are potential exposure pending
                       verification. Resolution never means cash recovered.
                     </p>
@@ -634,8 +671,6 @@ function Cases({ rows, open, compact, go, showDraft, explain }) {
   );
 }
 function Reports({ r, cases, open, explain, showDraft }) {
-  const [id, choose] = state("");
-  const selected = cases.find((x) => x.id === id) || cases[0];
   return (
     <>
       <section>
@@ -648,6 +683,8 @@ function Reports({ r, cases, open, explain, showDraft }) {
               onClick={() => open(x)}
             >
               {x.detail}
+              <small>{x.observations?.join(" ")}</small>
+              <small>{x.missing}</small>
               <small>{x.action}</small>
             </button>
             <div className="case-tools">
@@ -668,134 +705,9 @@ function Reports({ r, cases, open, explain, showDraft }) {
           </p>
         ))}
       </section>
-      <section className="draft-picker">
-        <h2>Correspondence · {cases.length} drafts</h2>
-        {selected ? (
-          <>
-            <label>
-              Choose a case
-              <select
-                aria-label="Choose a case"
-                value={selected.id}
-                onChange={(e) => choose(e.target.value)}
-              >
-                {cases.map((x, i) => (
-                  <option key={x.id} value={x.id}>
-                    {i + 1}. {x.order} · {x.type} · {usd(x.impact)} · {x.reason}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <Draft key={selected.id} item={selected} />
-          </>
-        ) : (
-          <p>No drafts match these filters.</p>
-        )}
-      </section>
+      <Correspondence {...{ cases, open, explain }} />
+      <Recovery r={r} cases={cases} />
     </>
-  );
-}
-function Detail({ x, close, change, notice, busy, explain }) {
-  const [mail, setMail] = state(false);
-  const ref = useRef(),
-    [note, N] = state("");
-  useEffect(() => {
-    ref.current.showModal();
-  }, []);
-  return (
-    <dialog
-      className="m-auto w-[96vw] max-w-6xl max-h-[90vh] rounded-xl p-5 backdrop:bg-black/50 text-mist space-y-4"
-      ref={ref}
-      onCancel={close}
-    >
-      <button className="float-right" aria-label="Close" onClick={close}>
-        <X />
-      </button>
-      <h2>
-        {x.type} · {x.order} · {usd(x.impact)}
-      </h2>
-      {notice}
-      <p>{x.detail}</p>
-      <small>
-        {x.action} · {x.id} · Policy v1
-      </small>
-      <div className="case-tools">
-        <button aria-expanded={mail} onClick={() => setMail(!mail)}>
-          {mail ? "Hide draft" : "Email draft"}
-        </button>
-        <button className="link" onClick={() => explain(x)}>
-          Explain with copilot
-        </button>
-      </div>
-      {mail && <Draft item={x} />}
-      <div className="grid md:grid-cols-3 gap-3">
-        {sources.map((s) => (
-          <section key={s}>
-            <h2>{s.toUpperCase()}</h2>
-            {!x.rows.some((a) => a.source === s) && "No usable record"}
-            {x.rows
-              .filter((a) => a.source === s)
-              .map((a, i) => (
-                <div key={i} className="mb-4 break-words">
-                  <b>
-                    {a.normalized.status ||
-                      a.normalized.invoice_id ||
-                      a.normalized.order_id}
-                  </b>
-                  {Object.entries(a.normalized).map(([k, v]) => (
-                    <div
-                      className="text-xs border-b border-mist/10 py-1"
-                      key={k}
-                    >
-                      <span className="text-mist/70">
-                        {k.replaceAll("_", " ")} ·{" "}
-                      </span>
-                      {String(v ?? "N/A")}
-                    </div>
-                  ))}
-                  <details>
-                    <summary>Original · row {a.line}</summary>
-                    <pre>{JSON.stringify(a.original, null, 2)}</pre>
-                  </details>
-                </div>
-              ))}
-          </section>
-        ))}
-      </div>
-
-      {x.state !== "Resolved" && (
-        <fieldset disabled={!!busy} className="row">
-          <input
-            value={note}
-            maxLength={500}
-            placeholder="Optional audit note"
-            onChange={(e) => N(e.target.value)}
-          />
-          {[
-            ["Resolved", "Mark resolved"],
-            ["Escalated", "Escalate"],
-            ...(x.type === "Billing overcharge"
-              ? [["Dispute approved", "Approve dispute"]]
-              : []),
-          ]
-            .filter(([a]) => x.state !== a)
-            .map(([action, l]) => (
-              <button
-                key={action}
-                onClick={() =>
-                  change("/actions/" + x.id, {
-                    action,
-                    note,
-                    expected: x.state,
-                  })
-                }
-              >
-                {l}
-              </button>
-            ))}
-        </fieldset>
-      )}
-    </dialog>
   );
 }
 function Stats({ stats }) {

@@ -1092,3 +1092,34 @@ aside.assistant {
   width: 100%;
   min-width: 0;
 }
+.draft-search {
+  display: flex;
+  align-items: center;
+  flex-direction: row-reverse;
+  max-width: 100%;
+  gap: 6px;
+}
+.draft-search input {
+  width: 0;
+  min-width: 0;
+  padding-inline: 0;
+  border: none;
+  opacity: 0;
+  transition:
+    width 0.22s ease,
+    opacity 0.18s;
+}
+.draft-search.expanded input {
+  width: min(340px, 60vw);
+  padding-inline: 12px;
+  opacity: 1;
+  border: 1px solid var(--line);
+}
+.draft-picker h2 {
+  margin: 0;
+}
+.draft input,
+.draft textarea {
+  width: 100%;
+  margin: 6px 0;
+}

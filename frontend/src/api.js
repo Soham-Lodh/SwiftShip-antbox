@@ -62,7 +62,9 @@ export async function api(path, body, signal, progress) {
       }
     }
   }
-  return path.startsWith("/report.pdf") ? r.blob() : r.json();
+  return path.startsWith("/report.pdf") || path.startsWith("/failed/")
+    ? r.blob()
+    : r.json();
 }
 export const usd = (v) =>
   v == null

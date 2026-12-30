@@ -1,0 +1,8 @@
+{
+ "version":"2026-12-v2",
+ "fx":{"USD":"1.00","GBP":"1.25","EUR":"1.10"},
+ "penalty":{"Enterprise":"0.05","Standard":"0.02"},
+ "tolerance":"1.00",
+ "stall_hours":48,
+ "carrier_overrides":{}
+}

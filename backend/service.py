@@ -1,3 +1,5 @@
+from incremental import affected
+import ledger
 from ingest import *
 from correspondence import draft_for
 from finance import reconcile, summary, pdf
@@ -62,6 +64,7 @@ def publish(
     repair=None,
     simulate=False,
     preview=False,
+    append=None,
     progress=lambda _: None,
 ):
     old = current(c, w, rev, True)
@@ -88,7 +91,35 @@ def publish(
             )
         ]
         start = len(raw)
-        if simulate:
+        require(
+            sql(
+                c, "select snapshot->'report'->'policy' from reports where w=:w", w=w
+            ).scalar()
+            == POLICY,
+            "Policy changed. Reimport the full dataset.",
+        )
+        if append:
+            source, items = append
+            batch = digest(items)
+            if sql(
+                c,
+                "select 1 from source_batches where w=:w and source=:s and digest=:d",
+                w=w,
+                s=source,
+                d=batch,
+            ).scalar():
+                return dict(message="Batch already applied", revision=rev)
+            mode = "Append " + source
+            raw.extend((source, i, row) for i, row in enumerate(items, 1))
+            sql(
+                c,
+                "insert into source_batches values(:w,:s,:d,:r)",
+                w=w,
+                s=source,
+                d=batch,
+                r=rev + 1,
+            )
+        elif simulate:
             mode = "Dirty feed"
             order = f"FEED-{rev}"
 
@@ -158,9 +189,21 @@ def publish(
     if repair:
         require(n not in bad, bad.get(n, "Invalid correction"))
     progress("Staging validated records")
+    conflicts = {
+        str(mapped(raw[i][0], raw[i][2])["order_id"]).strip()
+        for i, e in bad.items()
+        if e.startswith("Conflicting ")
+    }
+    progress("Matching shipments and invoices")
+    if append:
+        cases, orders = affected(c, w, valid, at, conflicts)
+    else:
+        cases, orders = reconcile(
+            ((v["s"], json.loads(v["p"])) for v in valid), at, conflicts
+        )
     rev += 1
     for table in ["canonical", "quarantine", "cases", "knowledge"] + (
-        ["raw", "files", "audit"] if files else []
+        ["raw", "files", "audit", "settlements", "source_batches"] if files else []
     ):
         sql(c, f"delete from {table} where w=:w", w=w)
     if files:
@@ -201,15 +244,6 @@ def publish(
         "insert into quarantine values(:w,:n,:e)",
         [dict(w=w, n=i, e=e) for i, e in bad.items()],
     )
-    conflicts = {
-        mapped(raw[i][0], raw[i][2])["order_id"]
-        for i, e in bad.items()
-        if e.startswith("Conflicting ")
-    }
-    progress("Matching shipments and invoices")
-    cases, orders = reconcile(
-        sql(c, "select source,payload from canonical where w=:w", w=w), at, conflicts
-    )
     many(
         c,
         "insert into cases values(:w,:id,:o,cast(:p as jsonb))",
@@ -225,7 +259,25 @@ def publish(
         ],
     )
     progress("Checking ledger totals")
+    limits = {x["id"]: D(x["impact"] or 0) for x in cases}
+    for entity, paid in sql(
+        c, "select entity,sum(amount) from settlements where w=:w group by entity", w=w
+    ):
+        require(
+            paid <= limits.get(entity, D(0)),
+            "Update conflicts with recorded recovery. Review the settlement first.",
+        )
     report = summary(cases, orders, stats)
+    report["policy"] = POLICY
+    sql(
+        c,
+        "insert into changes(w,revision,mode,before_usd,after_usd,policy) values(:w,:r,:m,coalesce((select (snapshot->'report'->>'total')::numeric from reports where w=:w),0),:t,cast(:p as jsonb))",
+        w=w,
+        r=rev,
+        m=mode,
+        t=report["total"],
+        p=json.dumps(POLICY),
+    )
     require(
         D(report["total"])
         == sql(
@@ -286,7 +338,33 @@ def dashboard(c, w, carrier="", tier="", kind=""):
         v["email"] = draft_for(v)
     orders = snap["orders"]
     report = summary(cases, orders, snap["report"]["stats"], carrier, tier, kind)
+    ledger.enrich(c, w, cases, audit)
+    selected = [
+        v
+        for v in cases
+        if (not carrier or v["carrier"] == carrier)
+        and (not tier or v["tier"] == tier)
+        and (not kind or v["type"] == kind)
+    ]
+    report.update(
+        policy=snap["report"].get("policy"),
+        recovery=ledger.metrics(selected),
+        carrier_metrics=ledger.performance(
+            selected,
+            [
+                x
+                for x in orders
+                if (not tier or x["tier"] == tier)
+                and (not carrier or x["carrier"] == carrier)
+            ],
+        ),
+    )
     return dict(
+        changes=read(
+            c,
+            w,
+            "select revision,mode,before_usd,after_usd from changes where w=:w order by revision desc limit 20",
+        ),
         revision=x.revision,
         dataset=sql(
             c, "select max(revision) from batches where w=:w and mode='Import'", w=w
@@ -294,13 +372,7 @@ def dashboard(c, w, carrier="", tier="", kind=""):
         asof=x.asof,
         report=report,
         carriers=sorted({v["carrier"] for v in orders + cases}),
-        cases=[
-            v
-            for v in cases
-            if (not carrier or v["carrier"] == carrier)
-            and (not tier or v["tier"] == tier)
-            and (not kind or v["type"] == kind)
-        ],
+        cases=selected,
         audit=audit,
         errors=read(
             c,
