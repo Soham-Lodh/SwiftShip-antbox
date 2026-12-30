@@ -88,7 +88,10 @@ export function Correspondence({ cases, open, explain }) {
               View evidence
             </button>
             <small>
-              {selected.carrier} · {selected.tier} · {selected.state}
+              {selected.carrier} · {selected.tier} ·{" "}
+              {selected.financial_status === "Fully credited"
+                ? selected.financial_status
+                : selected.state}
             </small>
           </div>
           <Draft key={selected.id} item={selected} />

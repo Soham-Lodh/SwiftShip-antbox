@@ -75,12 +75,23 @@ def reconcile(records, at, conflicts):
             )
             # Keep identity tied to business evidence rather than generated
             # prose or amounts, so later credits/corrections revise the case.
-            identity = case_key or ref or (
-                ["invoice", b.get("carrier_code"), b.get("invoice_id"), b.get("transaction_type")]
-                if b
-                else ["event", e.get("carrier_code"), e.get("event_id")]
-                if e
-                else ["reason", why]
+            identity = (
+                case_key
+                or ref
+                or (
+                    [
+                        "invoice",
+                        b.get("carrier_code"),
+                        b.get("invoice_id"),
+                        b.get("transaction_type"),
+                    ]
+                    if b
+                    else (
+                        ["event", e.get("carrier_code"), e.get("event_id")]
+                        if e
+                        else ["reason", why]
+                    )
+                )
             )
             key = digest(["case", kind, oid, identity])[:24]
             item = dict(
@@ -103,9 +114,10 @@ def reconcile(records, at, conflicts):
             )
             explain_case(item, erp, inv, track, rule, credit, claim, duplicate)
             if kind == BILL:
-                item["credit_ids"] = sorted(
-                    c["invoice_id"] for c in (credit_ids or [])
-                )
+                if D(amount) == 0:
+                    item["action"] = "Finance • Retain the credit note. No dispute due."
+                item["credits"] = {c["invoice_id"]: c["usd"] for c in credit_ids or []}
+                item["credit_ids"] = sorted(c["invoice_id"] for c in (credit_ids or []))
                 if amount is not None:
                     item["gross_impact"] = cents(
                         gross if gross is not None else D(amount) + credit
@@ -229,7 +241,12 @@ def reconcile(records, at, conflicts):
                         b,
                         credit=credit,
                         duplicate=bool(i and not cancelled),
-                        case_key=["invoice", b.get("carrier_code"), b["invoice_id"], b["transaction_type"]],
+                        case_key=[
+                            "invoice",
+                            b.get("carrier_code"),
+                            b["invoice_id"],
+                            b["transaction_type"],
+                        ],
                         credit_ids=credit_rows[b["invoice_id"]],
                     )
                 elif credit > 0:
@@ -240,7 +257,12 @@ def reconcile(records, at, conflicts):
                         b,
                         credit=credit,
                         duplicate=bool(i and not cancelled),
-                        case_key=["invoice", b.get("carrier_code"), b["invoice_id"], b["transaction_type"]],
+                        case_key=[
+                            "invoice",
+                            b.get("carrier_code"),
+                            b["invoice_id"],
+                            b["transaction_type"],
+                        ],
                         credit_ids=credit_rows[b["invoice_id"]],
                         gross=D(b["usd"]),
                     )
@@ -256,7 +278,12 @@ def reconcile(records, at, conflicts):
                         net - D(rate),
                         b,
                         credit=credit,
-                        case_key=["invoice", b.get("carrier_code"), b["invoice_id"], b["transaction_type"]],
+                        case_key=[
+                            "invoice",
+                            b.get("carrier_code"),
+                            b["invoice_id"],
+                            b["transaction_type"],
+                        ],
                         credit_ids=credit_rows[b["invoice_id"]],
                         gross=gross_over,
                     )
@@ -265,11 +292,16 @@ def reconcile(records, at, conflicts):
                     # recovery remains in historical statistics.
                     issue(
                         BILL,
-                        f"Overcharge of USD {cents(gross_over)} resolved by USD {credit} carrier credit",
+                        f"Overcharge of USD {cents(gross_over)} reduced to within tolerance by USD {credit} carrier credit",
                         D(0),
                         b,
                         credit=credit,
-                        case_key=["invoice", b.get("carrier_code"), b["invoice_id"], b["transaction_type"]],
+                        case_key=[
+                            "invoice",
+                            b.get("carrier_code"),
+                            b["invoice_id"],
+                            b["transaction_type"],
+                        ],
                         credit_ids=credit_rows[b["invoice_id"]],
                         gross=gross_over,
                     )
@@ -417,7 +449,7 @@ def summary(cases, orders, stats, carrier="", tier="", kind=""):
         uncertain=sum(bool(x.get("uncertain")) for x in orders if matches(x)),
         **sla(eligible),
         billing=total(bills),
-        charges=len(bills),
+        charges=sum(D(x["impact"]) > 0 for x in bills),
         quarantine=sum(x["rejected"] for x in stats.values()),
         unpriced=sum(x["impact"] is None for x in subset),
         types=types,
@@ -430,7 +462,7 @@ def summary(cases, orders, stats, carrier="", tier="", kind=""):
         fixes=[
             dict(**x, action=actions[x["name"]]) for x in types if D(x["value"]) > 0
         ][:3],
-        top=subset[:3],
+        top=[x for x in subset if x["type"] != BILL or D(x["impact"]) > 0][:3],
         stats=stats,
     )
 

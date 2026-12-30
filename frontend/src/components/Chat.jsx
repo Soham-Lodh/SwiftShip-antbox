@@ -58,7 +58,11 @@ function Bubble({ turns, go, open, revision, close }) {
                 {turn.cases.length ? "sources" : "source"}
                 <ChevronDown size={14} />
               </summary>
-              <button onClick={() => go(turn.source || "Reports")}>
+              <button
+                onClick={() =>
+                  go(turn.mode === "Guide" ? "Guide" : turn.source || "Reports")
+                }
+              >
                 {turn.source || "Reports"} <ArrowUpRight size={14} />
               </button>
               {turn.cases.map((x) => (
@@ -164,40 +168,12 @@ export default function Chat({
           cases: [item],
           source: "Reports",
         };
-      } else if (revision)
-        result = await api("/chat?" + rev, { question, history }, c.signal);
-      else {
-        const general =
-          /^(?:hi|hello|hey|who are you|what are you|what can you do|help|introduce yourself|what is|what are|define|meaning|explain)\b/i.test(
-            question.trim(),
-          );
-        if (general) {
-          try {
-            if (!sessionStorage.swift)
-              sessionStorage.swift = (await api("/workspaces", {})).workspace;
-            result = await api(
-              "/chat?revision=0",
-              { question, history: [] },
-              c.signal,
-            );
-          } catch {
-            result = null;
-          }
-        }
-        if (!result)
-          result = {
-            answer:
-              /^(?:hi|hello|hey|who are you|what are you|what can you do|help|introduce yourself)\b/i.test(
-                question.trim(),
-              )
-                ? "I’m SwiftShip’s operations assistant. I can explain SwiftShip terms and requirements, and after you upload ERP, tracking and billing exports I can summarize your report and show the records behind it."
-                : "I’m SwiftShip’s operations assistant. Add ERP orders, tracking and billing exports, then validate and generate your report. I can explain SwiftShip terms and findings and show you the records behind them.",
-            revision: 0,
-            mode: general ? "Guide" : "Import help",
-            cases: [],
-            source: "Guide",
-          };
-      }
+      } else
+        result = await api(
+          revision ? "/chat?" + rev : "/guide",
+          { question, history },
+          c.signal,
+        );
       if (c.signal.aborted) return;
       const next = [...turns, { ...result, id: crypto.randomUUID(), question }];
       set(next);
@@ -266,11 +242,17 @@ export default function Chat({
               {(revision
                 ? [
                     "What is SLA?",
+                    "How is the SLA breach rate calculated?",
                     "What is the final analysis?",
                     "What do the orphan records say?",
                     "What should I do next?",
                   ]
-                : ["Who are you?", "How do I start?"]
+                : [
+                    "How do I start?",
+                    "What is SLA?",
+                    "What are the assignment requirements?",
+                    "How does quarantine work?",
+                  ]
               ).map((q) => (
                 <button key={q} onClick={() => ask(q)}>
                   {q}

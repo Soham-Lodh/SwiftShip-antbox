@@ -357,6 +357,9 @@ def test_fully_credited_case_and_csv_guards(monkeypatch):
     data = c.get("/api/dashboard").json()
     bill = next(x for x in data["cases"] if x["order"] == "A" and x["type"] == BILL)
     assert bill["impact"] == "0.00" and bill["credit"] == "100.00"
+    assert bill["financial_status"]=="Fully credited"
+    assert data["report"]["charges"]==0 and data["report"]["recovery"]["credited_count"]==1
+    assert not data["report"]["top"]
     assert bill["gross_impact"] == "100.00" and bill["recovered"] == "100.00"
     recovery = data["report"]["recovery"]
     assert recovery["gross_identified"] == "100.00"

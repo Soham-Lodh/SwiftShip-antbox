@@ -60,12 +60,28 @@ def log(c, w, rev, entity, action, prior, note):
 EXPECTED_FEED_HOURS = {"erp": 24, "tracking": 24, "billing": 168}
 
 
+def feed_status(age, expected, active, heartbeat_failed=False):
+    if heartbeat_failed:
+        return "Confirmed outage"
+    if age is None:
+        return "No data"
+    if age <= expected:
+        return "Current"
+    if active and age > expected * 3:
+        return "Suspected outage"
+    return "Stale"
+
+
 def integration_health(c, w, asof, batches):
     last = {}
     for b in batches:
         mode = b.get("mode") or ""
         name = mode[7:] if mode.startswith("Append ") else None
-        targets = schema if mode in ("Import", "Dirty feed") else [name] if name in schema else []
+        targets = (
+            schema
+            if mode in ("Import", "Dirty feed")
+            else [name] if name in schema else []
+        )
         for s in targets:
             if s not in last:
                 last[s] = b.get("created")
@@ -92,6 +108,16 @@ def integration_health(c, w, asof, batches):
         latest.setdefault(r["carrier"], {})[r["source"]] = r["latest"]
     now = asof if isinstance(asof, datetime) else datetime.fromisoformat(asof)
     carriers = []
+    active = set(
+        sql(
+            c,
+            """select distinct e.payload->>'carrier_code' from canonical e
+        where e.w=:w and e.source='erp' and e.payload->>'order_status'='Confirmed'
+        and not exists(select 1 from canonical t where t.w=e.w and t.oid=e.oid and t.source='tracking'
+          and t.payload->>'carrier_code'=e.payload->>'carrier_code' and t.payload->>'status' in ('Delivered','Cancelled'))""",
+            w=w,
+        ).scalars()
+    )
     for carrier in sorted(latest):
         feeds = []
         for source in schema:
@@ -106,14 +132,9 @@ def integration_health(c, w, asof, batches):
                     )
                 except (TypeError, ValueError):
                     age = None
-            if age is None:
-                status = "outage" if source == "tracking" else "no data"
-            elif age <= expected:
-                status = "current"
-            elif age <= expected * 3:
-                status = "delayed"
-            else:
-                status = "outage"
+            status = feed_status(
+                age, expected, source == "tracking" and carrier in active
+            )
             feeds.append(
                 dict(
                     source=source,
@@ -126,7 +147,10 @@ def integration_health(c, w, asof, batches):
         carriers.append(
             dict(
                 name=carrier,
-                outage=any(f["status"] == "outage" for f in feeds),
+                outage=any(
+                    f["status"] in ("Suspected outage", "Confirmed outage")
+                    for f in feeds
+                ),
                 feeds=feeds,
             )
         )

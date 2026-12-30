@@ -49,6 +49,8 @@ def explain(question, history, report, cases, scope, revision, order):
             (intent(t["question"]) for t in reversed(history) if intent(t["question"])),
             None,
         )
+    if not order:
+        cases = [x for x in cases if x["type"] != BILL or Decimal(x["impact"]) > 0]
     if not topic and not action:
         return
     if order and not action and topic != "orphans":
@@ -116,6 +118,11 @@ def explain(question, history, report, cases, scope, revision, order):
             if topic in (STALL, SLA, BILL, CONFLICT)
             else cases
         )
+        if not rows and topic == SLA and not order:
+            rate = "0.00%" if report["eligible"] else "unavailable"
+            return result(
+                f"0 of {report['eligible']} eligible orders breached the SLA. The breach rate is {rate}."
+            )
         if not rows:
             return result(
                 "There are no matching exceptions in this scope.", source="Exceptions"
@@ -139,6 +146,12 @@ def explain(question, history, report, cases, scope, revision, order):
         body += "\n\n" + first["detail"] + "\n\n" + advice[first["type"]]
         return result(body, rows, "Exceptions")
     if action:
+        cases = [
+            x
+            for x in cases
+            if x.get("state") != "Resolved"
+            and (x["type"] != BILL or Decimal(x["impact"]) > 0)
+        ]
         if not cases:
             return result(
                 "No exceptions are open for review in this scope. Check Data health for rejected rows."
