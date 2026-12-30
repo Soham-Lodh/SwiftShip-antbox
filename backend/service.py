@@ -52,8 +52,19 @@ def log(c, w, rev, entity, action, prior, note):
     )
 
 
-def publish(c, w, rev, files=None, at=ASOF, repair=None, simulate=False, preview=False):
+def publish(
+    c,
+    w,
+    rev,
+    files=None,
+    at=ASOF,
+    repair=None,
+    simulate=False,
+    preview=False,
+    progress=lambda _: None,
+):
     old = current(c, w, rev, True)
+    progress("Reading source files")
     raw = []
     if files:
         mode = "Import"
@@ -65,6 +76,7 @@ def publish(c, w, rev, files=None, at=ASOF, repair=None, simulate=False, preview
             raw.extend((s, i, r) for i, r in enumerate(items, 1))
         start = 0
     else:
+        require(old.revision > 0, "Upload three sources first")
         at = old.asof.isoformat()
         raw = [
             tuple(x)
@@ -133,6 +145,7 @@ def publish(c, w, rev, files=None, at=ASOF, repair=None, simulate=False, preview
             )
             raw[n] = (*raw[n][:2], p)
     require(len(raw) <= 15500, "Workspace row limit exceeded")
+    progress("Validating fields and duplicate IDs")
     valid, bad, stats, fp = stage([(i, s, r) for i, (s, _, r) in enumerate(raw)], at)
     if preview:
         return dict(
@@ -143,6 +156,7 @@ def publish(c, w, rev, files=None, at=ASOF, repair=None, simulate=False, preview
         return dict(revision=rev, message="Identical batch skipped")
     if repair:
         require(n not in bad, bad.get(n, "Invalid correction"))
+    progress("Staging validated records")
     rev += 1
     for table in ["canonical", "quarantine", "cases", "knowledge"] + (
         ["raw", "files", "audit"] if files else []
@@ -191,6 +205,7 @@ def publish(c, w, rev, files=None, at=ASOF, repair=None, simulate=False, preview
         for i, e in bad.items()
         if e.startswith("Conflicting ")
     }
+    progress("Matching shipments and invoices")
     cases, orders = reconcile(
         sql(c, "select source,payload from canonical where w=:w", w=w), at, conflicts
     )
@@ -208,6 +223,7 @@ def publish(c, w, rev, files=None, at=ASOF, repair=None, simulate=False, preview
             if x["impact"] is not None
         ],
     )
+    progress("Checking ledger totals")
     report = summary(cases, orders, stats)
     require(
         D(report["total"])
@@ -216,6 +232,7 @@ def publish(c, w, rev, files=None, at=ASOF, repair=None, simulate=False, preview
         ).scalar(),
         "Stored total mismatch",
     )
+    progress("Generating report and PDF")
     chunks = [(x["id"], x["detail"] + " " + x["action"]) for x in cases] + [
         (k, json.dumps(report[k])) for k in ["stats", "types", "performance", "fixes"]
     ]
@@ -240,12 +257,24 @@ def publish(c, w, rev, files=None, at=ASOF, repair=None, simulate=False, preview
         a=at,
         f=fp,
     )
+    progress("Verifying saved report")
+    stored = sql(
+        c,
+        "select snapshot->'report'->>'total',octet_length(pdf) from reports where w=:w and revision=:r",
+        w=w,
+        r=rev,
+    ).one()
+    require(
+        stored[0] == report["total"] and stored[1] > 0, "Report integrity check failed"
+    )
     history(c, w, mode, rev, stats)
     return dict(revision=rev, message=mode + " complete")
 
 
 def dashboard(c, w, carrier="", tier="", kind=""):
     x = current(c, w)
+    if not x.revision:
+        return dict(revision=0, report=None)
     snap = sql(c, "select snapshot from reports where w=:w", w=w).scalar()
     cases = [r[0] for r in sql(c, "select payload from cases where w=:w", w=w)]
     cases.sort(key=lambda v: (-D(v["impact"] or "-1"), v["id"]))
@@ -257,6 +286,9 @@ def dashboard(c, w, carrier="", tier="", kind=""):
     report = summary(cases, orders, snap["report"]["stats"], carrier, tier, kind)
     return dict(
         revision=x.revision,
+        dataset=sql(
+            c, "select max(revision) from batches where w=:w and mode='Import'", w=w
+        ).scalar(),
         asof=x.asof,
         report=report,
         carriers=sorted({v["carrier"] for v in orders + cases}),

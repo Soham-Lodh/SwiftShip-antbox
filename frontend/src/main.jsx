@@ -1,7 +1,6 @@
 import React, { useState as state, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  Layers,
   LayoutDashboard,
   TriangleAlert,
   Database,
@@ -19,7 +18,11 @@ import {
   X,
 } from "lucide-react";
 import { api, usd, base } from "./api";
-import { Charts } from "./Charts";
+import { Import, Skeleton, Mark } from "./Intake";
+const Charts = React.lazy(() =>
+  import("./Charts").then((m) => ({ default: m.Charts })),
+);
+const Chat = React.lazy(() => import("./Chat"));
 import "./style.css";
 const nav = {
   Overview: LayoutDashboard,
@@ -41,7 +44,7 @@ function App() {
     [error, E] = state(""),
     [message, M] = state(""),
     [selected, S] = state(),
-    [chat, C] = state([]);
+    [guide, G] = state(false);
   const seq = useRef(0),
     ctrl = useRef();
   async function run(label, task) {
@@ -54,22 +57,39 @@ function App() {
     try {
       await task(ctrl.current.signal, () => n === seq.current);
     } catch (e) {
-      if (n === seq.current) E(e.message);
+      if (n === seq.current && e.name !== "AbortError") {
+        if (!sessionStorage.swift && d?.revision) {
+          set({ revision: 0 });
+          go("Overview");
+          S(null);
+        }
+        E(e.message);
+      }
     } finally {
       if (n === seq.current) B("");
     }
   }
   async function load(f = filters, msg = "") {
     await run("Reading report", async (signal, current) => {
-      if (!localStorage.swift)
-        localStorage.swift = (await api("/workspaces", {})).workspace;
+      if (!sessionStorage.swift) {
+        sessionStorage.removeItem("thread");
+        set({ revision: 0 });
+        return;
+      }
       const result = await api(
         "/dashboard?" + new URLSearchParams(f),
         undefined,
         signal,
       );
       if (current()) {
-        if (result.revision !== d?.revision) C([]);
+        if (result.revision !== d?.revision && sessionStorage.thread) {
+          const saved = JSON.parse(sessionStorage.thread);
+          if (
+            saved.workspace !== sessionStorage.swift ||
+            saved.dataset !== result.dataset
+          )
+            sessionStorage.removeItem("thread");
+        }
         set(result);
         F(f);
         M(msg);
@@ -77,17 +97,27 @@ function App() {
     });
   }
   useEffect(() => {
+    localStorage.removeItem("swift");
     load();
   }, []);
   const rev = "revision=" + d?.revision;
+  async function send(path, body, signal) {
+    if (!sessionStorage.swift)
+      sessionStorage.swift = (await api("/workspaces", {}, signal)).workspace;
+    return api(path, body, signal, B);
+  }
   function change(path, body = {}, reset = false) {
-    return run("Processing records", async () => {
-      const res = await api(
+    return run("Processing records", async (signal) => {
+      const res = await (path.startsWith("/import") ? send : api)(
         path + (path.includes("?") ? "&" : "?") + rev,
         body,
+        signal,
       );
       S(null);
-      if (reset) go("Overview");
+      if (reset) {
+        go("Overview");
+        window.scrollTo(0, 0);
+      }
       await load(reset ? empty : filters, res.message);
     });
   }
@@ -116,7 +146,7 @@ function App() {
     });
   }
   const notice = error ? (
-    <div role="alert" className="p-3 bg-red-50 text-red-800 rounded-lg">
+    <div role="alert" className="p-3 bg-ink text-mist rounded-lg">
       {error}{" "}
       <button
         onClick={() => {
@@ -128,290 +158,313 @@ function App() {
       </button>
     </div>
   ) : busy ? (
-    <div role="status" className="p-3 bg-blue-50">
+    <div role="status" className="progress p-3">
       {busy}…{" "}
       {busy === "Consulting evidence" && (
         <button onClick={() => ctrl.current.abort()}>Cancel</button>
       )}
     </div>
   ) : message ? (
-    <div role="status" className="tag">
+    <div role="status" className="complete tag">
       {message}
     </div>
   ) : null;
   return (
-    <div className="lg:pl-56">
-      <aside className="bg-[#101e39] text-white lg:fixed lg:inset-y-0 left-0 lg:w-56 p-4 flex lg:flex-col gap-5 items-center lg:items-stretch overflow-auto">
-        <div className="flex gap-2 items-center px-2 lg:py-4">
-          <Layers size={32} className="text-blue-400" />
-          <div className="text-xl font-bold tracking-tight">
+    <div className="shell">
+      <div className="mast">
+        <div className="wrap row">
+          <div className="brand">
+            <Mark />
             SwiftShip
-            <small className="text-slate-400 font-normal tracking-wide">
-              Control Tower
-            </small>
           </div>
+          <span className="mastlabel hidden sm:block">Control Tower</span>
+          <button className="ml-auto row" onClick={() => G(true)}>
+            <BookOpen size={16} />
+            Import guide
+          </button>
         </div>
-        <nav className="flex lg:flex-col gap-1">
+      </div>
+      {guide && <Guide close={() => G(false)} />}
+      {r && (
+        <nav className="wrap">
           {Object.entries(nav).map(([key, Icon]) => (
             <button
               key={key}
+              aria-current={page === key ? "page" : undefined}
               onClick={() => {
                 go(key);
                 M("");
                 window.scrollTo(0, 0);
               }}
-              className={
-                "flex items-center gap-3 whitespace-nowrap border-0 py-3 hover:text-white hover:bg-blue-800 " +
-                (page === key ? "bg-blue-600" : "bg-transparent text-slate-300")
-              }
             >
-              <Icon size={17} />
+              <Icon size={16} />
               {key}
             </button>
           ))}
         </nav>
-        <small className="hidden lg:block mt-auto text-slate-400 px-2">
-          Anonymous demo
-          <br />
-          Synthetic records only
-        </small>
-      </aside>
-      <main className="max-w-[1500px] mx-auto p-4 md:p-8 space-y-5">
-        <header className="flex flex-wrap gap-3 items-center justify-between">
-          <div>
-            <h1>{page}</h1>
-            <small>
-              {d
-                ? "Snapshot · " +
-                  d.asof.slice(0, 16).replace("T", " ") +
-                  " UTC   /   Revision " +
-                  d.revision
-                : "Operations control tower"}
-            </small>
-          </div>
-          {d && (
-            <div className="row">
-              <button className="row" onClick={download}>
-                <Download size={16} />
-                Full PDF
-              </button>
-              <button className="primary" onClick={() => go("Import data")}>
-                <Upload size={16} />
-                Import data
-              </button>
-            </div>
-          )}
-        </header>
-        {notice}
-        {!d && busy && (
-          <div className="h-80 bg-white rounded-2xl motion-safe:animate-pulse" />
-        )}
-        {d && (
-          <fieldset disabled={!!busy} className="min-w-0 space-y-5">
-            {["Overview", "Reports", "Exceptions"].includes(page) && (
-              <>
-                <div className="row">
-                  {Object.entries({
-                    carrier: d.carriers,
-                    tier: ["Standard", "Enterprise", "Unknown"],
-                    kind: [
-                      "Billing overcharge",
-                      "SLA breach",
-                      "Stalled shipment",
-                      "Orphan or conflict",
-                    ],
-                  }).map(([k, options]) => (
-                    <select
-                      key={k}
-                      aria-label={k}
-                      value={filters[k]}
-                      onChange={(e) => filter(k, e.target.value)}
-                    >
-                      <option value="">
-                        All{" "}
-                        {k === "kind"
-                          ? "exceptions"
-                          : k === "tier"
-                            ? "tiers"
-                            : "carriers"}
-                      </option>
-                      {options.map((x) => (
-                        <option key={x}>{x}</option>
-                      ))}
-                    </select>
-                  ))}
-                  <button className="link ml-2" onClick={() => load(empty)}>
-                    Reset filters
-                  </button>
-                </div>
-                <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3">
-                  {[
-                    [
-                      "Total at risk",
-                      usd(r.total),
-                      "Potential exposure · USD",
-                      Wallet,
-                    ],
-                    [
-                      "SLA breach rate",
-                      r.rate === null ? "N/A" : r.rate + "%",
-                      r.breaches +
-                        " of " +
-                        r.eligible +
-                        " eligible · all types",
-                      Timer,
-                    ],
-                    [
-                      "Overcharges",
-                      r.charges,
-                      usd(r.billing) + " in billing risk",
-                      Receipt,
-                    ],
-                    [
-                      "Quarantined",
-                      r.quarantine,
-                      "All sources · unfiltered",
-                      ShieldAlert,
-                    ],
-                  ].map(([label, v, h, Icon], i) => (
-                    <section
-                      key={label}
-                      className={!i ? "bg-[#214ec5] text-white border-0" : ""}
-                    >
-                      <div className="flex justify-between items-center">
-                        {label}
-                        <Icon size={18} />
-                      </div>
-                      <div className="text-3xl font-semibold tracking-tight my-3">
-                        {v}
-                      </div>
-                      <small className={!i ? "text-blue-100" : ""}>{h}</small>
-                    </section>
-                  ))}
-                </div>
-                {page !== "Exceptions" && (
-                  <>
-                    <Charts r={r} filter={filter} />
-                    <div className="grid md:grid-cols-[1.5fr_1fr] gap-4">
-                      <section>
-                        <h2>Highest-value fixes</h2>
-                        {!r.fixes.length && "No quantified risk"}
-                        {r.fixes.map((x, i) => (
-                          <button
-                            key={x.name}
-                            className="flex text-left items-center gap-3 w-full py-3 border-0 border-t rounded-none"
-                            onClick={() => {
-                              filter("kind", x.name);
-                              go("Exceptions");
-                            }}
-                          >
-                            <span className="tag">{i + 1}</span>
-                            {x.action}
-                            <b className="ml-auto">{usd(x.value)}</b>
-                            <ArrowRight size={15} />
-                          </button>
-                        ))}
-                      </section>
-                      <section>
-                        <h2>SLA breaches by tier</h2>
-                        {r.performance.map((x) => (
-                          <div key={x.name} className="my-4">
-                            <div className="flex justify-between">
-                              <span>
-                                {x.name} · {x.breaches}/{x.eligible}
-                              </span>
-                              <b>{x.rate ? x.rate + "%" : "N/A"}</b>
-                            </div>
-                            <div className="bg-slate-100 rounded-full mt-2">
-                              <div
-                                className="h-2 rounded-full bg-teal-500"
-                                style={{ width: (x.rate || 0) + "%" }}
-                              />
-                            </div>
-                          </div>
-                        ))}
-                      </section>
-                    </div>
-                  </>
-                )}
-                {page === "Reports" ? (
-                  <Reports
-                    key={rev}
-                    {...{ r, open, rev, run }}
-                    cases={d.cases}
-                  />
-                ) : (
-                  <Cases
-                    key={JSON.stringify(filters) + page + d.revision}
-                    rows={d.cases}
-                    open={open}
-                    go={go}
-                    compact={page === "Overview"}
-                  />
-                )}
-              </>
-            )}
-            {page === "Import data" && (
-              <Import change={change} run={run} rev={rev} />
-            )}
-            {page === "Data health" && <Health d={d} change={change} />}
-            {page === "Audit trail" && (
-              <section>
-                <h2>Workspace history</h2>
-                {d.audit.map((x) => (
-                  <p key={x.seq} className="py-3 border-b break-words">
-                    {x.prior} → <b>{x.action}</b> · {x.note}
-                    <small>
-                      {x.at} · {x.entity} · r{x.revision}
-                    </small>
-                  </p>
-                ))}
-                {d.batches.map((x, i) => (
-                  <p className="py-2" key={i}>
-                    {x.mode} · r{x.revision} · {x.created}
-                  </p>
-                ))}
-              </section>
-            )}
-            {page === "Guide" && (
-              <section className="space-y-4">
-                <h2>Synthetic policy v1</h2>
-                <p>
-                  One shipment per order. All times use UTC. USD 1 · EUR 1.10 ·
-                  GBP 1.25. Round each converted amount half up to cents.
-                </p>
-                <p>
-                  After the promise, use the larger of the refund claim and the
-                  tier penalty (5% Enterprise, 2% Standard). Cancelled orders
-                  and uncertain delivery timelines are excluded. A gap over 48
-                  hours in active tracking triggers a separate unpriced alert.
-                </p>
-                <p>
-                  Dispute the full excess above a $1 tolerance. Duplicate and
-                  cancelled freight is disallowed in full after verified
-                  credits. Orphan bills are potential exposure pending
-                  verification. Resolution never means cash recovered.
-                </p>
-                <a className="link" href={base + "/samples"}>
-                  Download all test files
-                </a>
-              </section>
-            )}
-            {page === "Copilot" && (
-              <Chat {...{ rev, run, chat, C, go, open }} />
-            )}
+      )}
+      <main className="wrap space-y-5">
+        {d && !r && (
+          <fieldset className="min-w-0" disabled={!!busy}>
+            <Import {...{ change, run, rev, send, busy, notice }} />
           </fieldset>
         )}
-        {selected && (
-          <Detail
-            key={selected.id}
-            x={selected}
-            close={() => S(null)}
-            change={change}
-            notice={notice}
-            busy={busy}
-          />
+        {!d && (
+          <>
+            {notice}
+            <Skeleton />
+          </>
         )}
+        {r && (
+          <>
+            <header className="flex flex-wrap gap-3 items-center justify-between">
+              <div>
+                <h1>{page}</h1>
+                <small>
+                  {d
+                    ? "Snapshot · " +
+                      d.asof.slice(0, 16).replace("T", " ") +
+                      " UTC   /   Revision " +
+                      d.revision
+                    : "Operations control tower"}
+                </small>
+              </div>
+              {d && (
+                <div className="row">
+                  <button className="row" onClick={download}>
+                    <Download size={16} />
+                    Full PDF
+                  </button>
+                  <button className="primary" onClick={() => go("Import data")}>
+                    <Upload size={16} />
+                    Import data
+                  </button>
+                </div>
+              )}
+            </header>
+            {notice}
+            {busy === "Reading report" && <Skeleton />}
+            {d && (
+              <fieldset
+                hidden={busy === "Reading report"}
+                disabled={!!busy}
+                className="min-w-0 space-y-5"
+              >
+                {["Overview", "Reports", "Exceptions"].includes(page) && (
+                  <>
+                    <div className="row">
+                      {Object.entries({
+                        carrier: d.carriers,
+                        tier: ["Standard", "Enterprise", "Unknown"],
+                        kind: [
+                          "Billing overcharge",
+                          "SLA breach",
+                          "Stalled shipment",
+                          "Orphan or conflict",
+                        ],
+                      }).map(([k, options]) => (
+                        <select
+                          key={k}
+                          aria-label={k}
+                          value={filters[k]}
+                          onChange={(e) => filter(k, e.target.value)}
+                        >
+                          <option value="">
+                            All{" "}
+                            {k === "kind"
+                              ? "exceptions"
+                              : k === "tier"
+                                ? "tiers"
+                                : "carriers"}
+                          </option>
+                          {options.map((x) => (
+                            <option key={x}>{x}</option>
+                          ))}
+                        </select>
+                      ))}
+                      <button className="link ml-2" onClick={() => load(empty)}>
+                        Reset filters
+                      </button>
+                    </div>
+                    <div className="metrics grid sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                      {[
+                        [
+                          "Total at risk",
+                          usd(r.total),
+                          "Potential exposure · USD",
+                          Wallet,
+                        ],
+                        [
+                          "SLA breach rate",
+                          r.rate === null ? "N/A" : r.rate + "%",
+                          r.breaches +
+                            " of " +
+                            r.eligible +
+                            " eligible · all types",
+                          Timer,
+                        ],
+                        [
+                          "Overcharges",
+                          r.charges,
+                          usd(r.billing) + " in billing risk",
+                          Receipt,
+                        ],
+                        [
+                          "Quarantined",
+                          r.quarantine,
+                          "All sources · unfiltered",
+                          ShieldAlert,
+                        ],
+                      ].map(([label, v, h, Icon], i) => (
+                        <section key={label} className={!i ? "featured" : ""}>
+                          <div className="flex justify-between items-center">
+                            {label}
+                            <Icon size={18} />
+                          </div>
+                          <div className="text-3xl font-semibold tracking-tight my-3">
+                            {v}
+                          </div>
+                          <small className={!i ? "text-mist" : ""}>{h}</small>
+                        </section>
+                      ))}
+                    </div>
+                    {page !== "Exceptions" && (
+                      <>
+                        <React.Suspense fallback={<Skeleton />}>
+                          <Charts r={r} filter={filter} />
+                        </React.Suspense>
+                        <div className="grid md:grid-cols-[1.5fr_1fr] gap-4">
+                          <section>
+                            <h2>Highest-value fixes</h2>
+                            {!r.fixes.length && "No quantified risk"}
+                            {r.fixes.map((x, i) => (
+                              <button
+                                key={x.name}
+                                className="flex text-left items-center gap-3 w-full py-3 border-0 border-t rounded-none"
+                                onClick={() => {
+                                  filter("kind", x.name);
+                                  go("Exceptions");
+                                }}
+                              >
+                                <span className="tag">{i + 1}</span>
+                                {x.action}
+                                <b className="ml-auto">{usd(x.value)}</b>
+                                <ArrowRight size={15} />
+                              </button>
+                            ))}
+                          </section>
+                          <section>
+                            <h2>SLA breaches by tier</h2>
+                            {r.performance.map((x) => (
+                              <div key={x.name} className="my-4">
+                                <div className="flex justify-between">
+                                  <span>
+                                    {x.name} · {x.breaches}/{x.eligible}
+                                  </span>
+                                  <b>{x.rate ? x.rate + "%" : "N/A"}</b>
+                                </div>
+                                <div className="bg-ink rounded-full mt-2">
+                                  <div
+                                    className="h-2 rounded-full bg-gold"
+                                    style={{ width: (x.rate || 0) + "%" }}
+                                  />
+                                </div>
+                              </div>
+                            ))}
+                          </section>
+                        </div>
+                      </>
+                    )}
+                    {page === "Reports" ? (
+                      <Reports
+                        key={rev}
+                        {...{ r, open, rev, run }}
+                        cases={d.cases}
+                      />
+                    ) : (
+                      <Cases
+                        key={JSON.stringify(filters) + page + d.revision}
+                        rows={d.cases}
+                        open={open}
+                        go={go}
+                        compact={page === "Overview"}
+                      />
+                    )}
+                  </>
+                )}
+                {page === "Import data" && (
+                  <Import {...{ change, run, rev, send, busy }} replace />
+                )}
+                {page === "Data health" && <Health d={d} change={change} />}
+                {page === "Audit trail" && (
+                  <section>
+                    <h2>Workspace history</h2>
+                    {d.audit.map((x) => (
+                      <p key={x.seq} className="py-3 border-b break-words">
+                        {x.prior} → <b>{x.action}</b> · {x.note}
+                        <small>
+                          {x.at} · {x.entity} · r{x.revision}
+                        </small>
+                      </p>
+                    ))}
+                    {d.batches.map((x, i) => (
+                      <p className="py-2" key={i}>
+                        {x.mode} · r{x.revision} · {x.created}
+                      </p>
+                    ))}
+                  </section>
+                )}
+                {page === "Guide" && (
+                  <section className="space-y-4">
+                    <h2>Synthetic policy v1</h2>
+                    <p>
+                      One shipment per order. All times use UTC. USD 1 · EUR
+                      1.10 · GBP 1.25. Round each converted amount half up to
+                      cents.
+                    </p>
+                    <p>
+                      After the promise, use the larger of the refund claim and
+                      the tier penalty (5% Enterprise, 2% Standard). Cancelled
+                      orders and uncertain delivery timelines are excluded. A
+                      gap over 48 hours in active tracking triggers a separate
+                      unpriced alert.
+                    </p>
+                    <p>
+                      Dispute the full excess above a $1 tolerance. Duplicate
+                      and cancelled freight is disallowed in full after verified
+                      credits. Orphan bills are potential exposure pending
+                      verification. Resolution never means cash recovered.
+                    </p>
+                    <a className="link" href={base + "/samples"}>
+                      Download all test files
+                    </a>
+                  </section>
+                )}
+                <div hidden={page !== "Copilot"}>
+                  <React.Suspense fallback={<Skeleton />}>
+                    {(page === "Copilot" || sessionStorage.thread) && (
+                      <Chat
+                        key={rev}
+                        dataset={d.dataset}
+                        {...{ rev, go, open }}
+                      />
+                    )}
+                  </React.Suspense>
+                </div>
+              </fieldset>
+            )}
+            {selected && (
+              <Detail
+                key={selected.id}
+                x={selected}
+                close={() => S(null)}
+                change={change}
+                notice={notice}
+                busy={busy}
+              />
+            )}
+          </>
+        )}{" "}
       </main>
     </div>
   );
@@ -470,7 +523,7 @@ function Cases({ rows, open, compact, go }) {
             {list.slice(offset, offset + (compact ? 5 : 12)).map((x) => (
               <tr
                 key={x.id}
-                className="cursor-pointer hover:bg-blue-50"
+                className="cursor-pointer hover:bg-ink"
                 onClick={() => open(x)}
               >
                 <td>
@@ -583,7 +636,7 @@ function Detail({ x, close, change, notice, busy }) {
   }, []);
   return (
     <dialog
-      className="m-auto w-[96vw] max-w-6xl max-h-[90vh] rounded-xl p-5 backdrop:bg-slate-950/50 text-slate-800 space-y-4"
+      className="m-auto w-[96vw] max-w-6xl max-h-[90vh] rounded-xl p-5 backdrop:bg-black/50 text-mist space-y-4"
       ref={ref}
       onCancel={close}
     >
@@ -614,10 +667,10 @@ function Detail({ x, close, change, notice, busy }) {
                   </b>
                   {Object.entries(a.normalized).map(([k, v]) => (
                     <div
-                      className="text-xs border-b border-slate-100 py-1"
+                      className="text-xs border-b border-mist/10 py-1"
                       key={k}
                     >
-                      <span className="text-slate-500">
+                      <span className="text-mist/70">
                         {k.replaceAll("_", " ")} ·{" "}
                       </span>
                       {String(v ?? "N/A")}
@@ -660,139 +713,6 @@ function Detail({ x, close, change, notice, busy }) {
         </fieldset>
       )}
     </dialog>
-  );
-}
-function Import({ change, run, rev }) {
-  const [files, F] = state({}),
-    [at, A] = state("2026-12-30T00:00"),
-    [preview, P] = state(),
-    [schema, H] = state({});
-  useEffect(() => {
-    api("/schema")
-      .then(H)
-      .catch(() => H({}));
-  }, []);
-  function form() {
-    const data = new FormData();
-    for (const s of sources) data.append(s, files[s]);
-    data.append("as_of", at + "Z");
-    return data;
-  }
-  function choose(s, file) {
-    P(null);
-    F((old) => ({ ...old, [s]: file }));
-  }
-  return (
-    <>
-      <section>
-        <h2>Replace this workspace</h2>
-        <p>
-          Upload three synthetic exports only. Validate first. A successful
-          replacement removes the previous records, reports, chats and case
-          history in this browser workspace.
-        </p>
-        <div className="row mt-4">
-          <a href={base + "/samples"} className="btn">
-            Download sample ZIP
-          </a>
-          <button
-            onClick={() =>
-              confirm("Replace with the demo batch?") &&
-              change("/demo", {}, true)
-            }
-          >
-            Restore demo
-          </button>
-        </div>
-      </section>
-      <div className="grid xl:grid-cols-3 gap-3">
-        {sources.map((s) => (
-          <section
-            key={s}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              choose(s, e.dataTransfer.files[0]);
-            }}
-          >
-            <h2>{s.toUpperCase()}</h2>
-            <label className="block cursor-pointer p-6 border border-dashed border-blue-300 bg-blue-50 rounded-xl break-all">
-              <Upload className="mb-2" />
-              {files[s]?.name || "Drop or choose CSV / JSON"}
-              <input
-                key={files[s]?.name || s}
-                aria-label={s}
-                type="file"
-                className="sr-only"
-                accept=".csv,.json"
-                onChange={(e) => choose(s, e.target.files[0])}
-              />
-            </label>
-            {files[s] && (
-              <button onClick={() => choose(s, null)}>
-                Remove · {files[s].size} bytes
-              </button>
-            )}
-            <div className="row py-3">
-              Templates{" "}
-              {["csv", "json"].map((ext) => (
-                <a
-                  className="link"
-                  key={ext}
-                  href={base + "/templates/" + s + "." + ext}
-                >
-                  {ext.toUpperCase()}
-                </a>
-              ))}
-            </div>
-            <small>Required · {schema[s]?.required.join(", ")}</small>
-            <small>Optional · {schema[s]?.optional.join(", ")}</small>
-          </section>
-        ))}
-      </div>
-      <section>
-        <div className="row">
-          <label>
-            Analyze at UTC{" "}
-            <input
-              type="datetime-local"
-              value={at}
-              onChange={(e) => {
-                P(null);
-                A(e.target.value);
-              }}
-            />
-          </label>
-          <button
-            className="primary"
-            disabled={!at || sources.some((s) => !files[s])}
-            onClick={() =>
-              run("Validating three sources", async () =>
-                P(await api("/import?" + rev, form())),
-              )
-            }
-          >
-            Validate files
-          </button>
-        </div>
-        {preview && (
-          <>
-            <Stats stats={preview.stats} />
-            {preview.errors.map((e, i) => (
-              <p key={i}>{e}</p>
-            ))}
-            <button
-              className="primary mt-3"
-              onClick={() => change("/import?confirm=true", form(), true)}
-            >
-              {preview.same
-                ? "Confirm identical batch · no changes"
-                : "Confirm replacement & analyze"}
-            </button>
-          </>
-        )}
-      </section>
-    </>
   );
 }
 function Stats({ stats }) {
@@ -842,7 +762,7 @@ function Health({ d, change }) {
         <h2>Quarantine · {d.errors.length}</h2>
         {bad && <p role="alert">{bad}</p>}
         {d.errors.map((x) => (
-          <details className="py-3 border-t border-slate-100" key={x.n}>
+          <details className="py-3 border-t border-mist/10" key={x.n}>
             <summary className="cursor-pointer">
               {x.source} · row {x.line} · {x.reason}
             </summary>
@@ -872,72 +792,41 @@ function Health({ d, change }) {
     </>
   );
 }
-function Chat({ rev, run, chat, C, go, open }) {
-  const [q, Q] = state("");
-  function ask(question) {
-    run("Consulting evidence", async (signal, current) => {
-      const a = await api("/chat?" + rev, { question }, signal);
-      if (current()) {
-        C((old) => [...old, { question, ...a }]);
-        Q("");
-      }
-    });
-  }
+function Guide({ close }) {
+  const ref = useRef();
+  useEffect(() => {
+    ref.current.showModal();
+  }, []);
   return (
-    <section>
-      <h2>Operations copilot</h2>
-      <small>
-        Workspace-wide · Questions and selected synthetic evidence may be
-        processed by Gemini when configured.
-      </small>
-      <div className="row my-5">
-        {[
-          "Total at risk",
-          "Top fixes",
-          "Explain SS-0015",
-          "Compare carriers",
-          "Data quality",
-        ].map((x) => (
-          <button onClick={() => ask(x)} key={x}>
-            {x}
-          </button>
-        ))}
-      </div>
-      {chat.map((m, i) => (
-        <div key={i} className="mb-5">
-          <b>{m.question}</b>
-          <p className="my-3 whitespace-pre-wrap">{m.answer}</p>
-          <small>
-            {m.mode} · revision {m.revision}
-          </small>
-          <button className="link" onClick={() => go("Reports")}>
-            Reports
-          </button>
-          {m.cases.map((x) => (
-            <button key={x.id} className="link ml-3" onClick={() => open(x)}>
-              {x.order} · {x.type}
-            </button>
-          ))}
-        </div>
-      ))}
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          ask(q);
-        }}
-      >
-        <input
-          className="flex-1"
-          value={q}
-          required
-          maxLength={600}
-          onChange={(e) => Q(e.target.value)}
-          placeholder="Ask about an order or report…"
-        />
-        <button className="primary">Ask</button>
-      </form>
-    </section>
+    <dialog
+      ref={ref}
+      onCancel={close}
+      className="m-auto max-w-lg p-7 space-y-5"
+    >
+      <button className="float-right" onClick={close} aria-label="Close">
+        <X size={18} />
+      </button>
+      <h2>Import guide</h2>
+      <p>
+        Use synthetic records only. Add the three exports from the same period,
+        in any combination of CSV and JSON. Match order IDs exactly across
+        sources.
+      </p>
+      <p>
+        Use ISO dates and USD, GBP or EUR. The UTC cutoff determines which
+        events count. Future scans are quarantined. For the sample bundle, use
+        December 30, 2026 at 00:00 UTC.
+      </p>
+      <p>
+        Review rejected rows before confirming. A replacement clears the old
+        dataset. This tab holds your workspace and chat access. Closing a tab
+        removes access. Server records are cleaned up on the next workspace
+        creation after seven days without a publish.
+      </p>
+      <a className="btn row" href={base + "/samples"}>
+        Download test files and dictionary <Download size={16} />
+      </a>
+    </dialog>
   );
 }
 createRoot(document.getElementById("root")).render(<App />);

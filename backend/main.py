@@ -12,7 +12,11 @@ from fastapi import (
     Request,
     Response,
 )
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
+from threading import BoundedSemaphore
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import SQLAlchemyError
 from pydantic import BaseModel, Field
@@ -30,6 +34,9 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type", "X-Workspace"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=4096, compresslevel=4)
+workers = ThreadPoolExecutor(max_workers=3)
+capacity = BoundedSemaphore(6)
 hits = defaultdict(deque)
 
 
@@ -40,14 +47,25 @@ async def limits(request: Request, call_next):
             request.headers["content-length"]
         ) > (15100000 if request.url.path.endswith("/import") else 64000):
             return JSONResponse({"detail": "Missing length or request too large"}, 413)
-        q = hits[(request.client.host, request.url.path)]
+        q = hits[
+            (
+                request.client.host,
+                (
+                    request.url.path.split("/")[2]
+                    if request.url.path.startswith("/api/")
+                    else "other"
+                ),
+            )
+        ]
         now = time.monotonic()
         while q and q[0] < now - 60:
             q.popleft()
         if len(q) >= 20:
             return JSONResponse({"detail": "Try again in one minute"}, 429)
         q.append(now)
-    return await call_next(request)
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.exception_handler(ValueError)
@@ -116,26 +134,51 @@ def template(source: str, ext: str):
     )
 
 
-def seed():
-    return {
-        s: (s + ".csv", (DATA / "samples" / "dirty" / (s + ".csv")).read_bytes())
-        for s in schema
-    }
-
-
 @app.post("/api/workspaces")
 def create(c=DB):
     w = uuid4()
+    sql(c, "select pg_advisory_xact_lock(14574023)")
     sql(c, "delete from workspace where touched<now()-interval '7 days'")
     if sql(c, "select count(*) from workspace").scalar() >= 250:
         raise HTTPException(429, "Demo capacity reached")
     sql(c, "insert into workspace(id) values(:w)", w=w)
-    return dict(workspace=w, **publish(c, w, 0, seed()))
+    return dict(workspace=w, revision=0)
 
 
-@app.post("/api/demo")
-def demo(revision: int, c=DB, w=W):
-    return publish(c, w, revision, seed())
+def stream_job(task):
+    if not capacity.acquire(False):
+        raise HTTPException(503, "Import queue busy. Retry shortly.")
+    events = Queue()
+
+    def execute():
+        try:
+            result = task(lambda stage: events.put(dict(stage=stage)))
+            events.put(dict(result=result))
+        except HTTPException as e:
+            events.put(dict(error=e.detail))
+        except ValueError as e:
+            events.put(dict(error=str(e)[:240]))
+        except Exception:
+            events.put(
+                dict(
+                    error="Processing failed. Refresh to check your last saved revision."
+                )
+            )
+        finally:
+            capacity.release()
+            events.put(None)
+
+    workers.submit(execute)
+
+    def lines():
+        for item in iter(events.get, None):
+            yield json.dumps(item) + "\n"
+
+    return StreamingResponse(
+        lines(),
+        media_type="application/x-ndjson",
+        headers={"X-Accel-Buffering": "no", "Content-Encoding": "identity"},
+    )
 
 
 @app.post("/api/import")
@@ -146,21 +189,34 @@ def upload(
     billing: UploadFile,
     as_of: str = Form(ASOF),
     confirm: bool = False,
+    stream: bool = False,
     w=W,
 ):
     files = {
         s: (f.filename or "", f.file.read(5000001))
         for s, f in zip(schema, [erp, tracking, billing])
     }
-    try:
-        with engine.begin() as c:
-            scope(c)
-            return publish(c, w, revision, files, stamp(as_of), preview=not confirm)
-    except ValueError:
-        with engine.begin() as c:
-            scope(c)
-            history(c, w, "Validation failed", revision, {})
-        raise
+
+    def process(progress):
+        try:
+            with engine.begin() as c:
+                scope(c)
+                return publish(
+                    c,
+                    w,
+                    revision,
+                    files,
+                    stamp(as_of),
+                    preview=not confirm,
+                    progress=progress,
+                )
+        except ValueError:
+            with engine.begin() as c:
+                scope(c)
+                history(c, w, "Validation failed", revision, {})
+            raise
+
+    return stream_job(process) if stream else process(lambda _: None)
 
 
 @app.get("/api/dashboard")
@@ -236,13 +292,21 @@ def action(entity: str, revision: int, item: Action, c=DB, w=W):
     return dict(message=item.action)
 
 
+class Turn(BaseModel):
+    question: str = Field(max_length=600)
+    answer: str = Field(max_length=2000)
+
+
 class Question(BaseModel):
+    history: list[Turn] = Field(default_factory=list, max_length=6)
     question: str = Field(min_length=1, max_length=600)
 
 
 @app.post("/api/chat")
 def chat(item: Question, revision: int, w=W):
-    return assistant.answer(w, revision, item.question)
+    return assistant.answer(
+        w, revision, item.question, [x.model_dump() for x in item.history]
+    )
 
 
 @app.post("/api/diagnosis/{case_id}")
