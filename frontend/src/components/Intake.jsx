@@ -85,9 +85,11 @@ export function Import({ run, rev, send, change, busy, notice, replace }) {
             {!replace && (
               <button
                 className="sample-button"
+                disabled={!!busy}
+                title="Analyze the included dirty dataset without uploading files"
                 onClick={() => change("/sample", {}, true)}
               >
-                Explore sample workspace <ArrowRight size={16} />
+                View demo <ArrowRight size={16} />
               </button>
             )}
           </div>

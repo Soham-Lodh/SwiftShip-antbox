@@ -241,6 +241,7 @@ summary {
   align-items: center;
 }
 .cta {
+  flex-wrap: wrap;
   gap: 30px;
   margin-top: 35px;
 }

@@ -42,7 +42,7 @@ const steps = [
   [
     ScanLine,
     "Bring three files",
-    "Add your ERP orders, tracking events and billing ledger in CSV or JSON. You can also explore the sample workspace.",
+    "Add your ERP orders, tracking events and billing ledger in CSV or JSON. You can also view the demo with all three sample files.",
   ],
   [
     ClipboardCheck,
@@ -66,7 +66,7 @@ const questions = [
   ],
   [
     "Can I try it without company data?",
-    "Yes. Select Start scan, then Explore sample workspace. This is a demo. Use synthetic records only.",
+    "Yes. Select View demo to open a separate workspace and analyze the included dirty dataset without uploading files. Use synthetic records only.",
   ],
   [
     "Does SwiftShip send emails automatically?",
@@ -141,6 +141,9 @@ export default function Home() {
             </p>
             <div className="cta">
               <Start />
+              <a href="/scan/?demo=1" target="_blank" rel="noopener noreferrer">
+                View demo <ArrowUpRight size={17} />
+              </a>
               <a href="#process">
                 How it works <ArrowDown size={17} />
               </a>

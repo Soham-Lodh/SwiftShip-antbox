@@ -85,6 +85,7 @@ export default function App() {
     if (!value) launcher.current?.focus();
   }
   const submitting = useRef(false);
+  const demoAttempted = useRef(false);
   const seq = useRef(0),
     ctrl = useRef(new Map());
   async function run(label, task) {
@@ -180,12 +181,29 @@ export default function App() {
           go("Overview");
           window.scrollTo(0, 0);
         }
-        await load(reset ? empty : filters, res.message);
+        await load(
+          reset ? empty : filters,
+          path === "/sample" ? "Demo dataset loaded" : res.message,
+        );
       });
     } finally {
       submitting.current = false;
     }
   }
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("demo") !== "1") return;
+    if (d?.report) {
+      url.searchParams.delete("demo");
+      window.history.replaceState(window.history.state, "", url);
+      return;
+    }
+    // Wait for workspace recovery; never replace an existing report.
+    if (d?.revision === 0 && !busy && !demoAttempted.current) {
+      demoAttempted.current = true;
+      change("/sample", {}, true);
+    }
+  }, [d, busy]);
   function open(x) {
     if (submitting.current) return;
     run("Loading evidence", async (signal, current) => {
